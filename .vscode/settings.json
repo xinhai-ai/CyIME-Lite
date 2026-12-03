@@ -3,5 +3,6 @@
   "git.autoRepositoryDetection": "openEditors",
   "git.detectSubmodules": false,
   "git.ignoreSubmodules": true,
-  "java.configuration.updateBuildConfiguration": "automatic"
+  "java.configuration.updateBuildConfiguration": "automatic",
+  "cmake.sourceDirectory": "D:/Project/Kotlin/CyIME/tools/offline_translate"
 }
