@@ -117,4 +117,11 @@ object AssociationManager {
         fusionEngine = null
     }
 
+    /** 恢复备份后清空内存缓存，使重新落盘的学习数据立即生效。 */
+    @Synchronized fun resetLearningCache() {
+        generation.incrementAndGet()
+        fusionEngine = null
+        learningCache = null
+    }
+
 }

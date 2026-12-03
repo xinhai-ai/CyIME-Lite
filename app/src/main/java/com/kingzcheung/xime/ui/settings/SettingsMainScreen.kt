@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.twotone.BatterySaver
 import androidx.compose.material.icons.twotone.ContentPaste
+import androidx.compose.material.icons.twotone.ImportExport
 import androidx.compose.material.icons.twotone.Info
 import androidx.compose.material.icons.twotone.Keyboard
 import androidx.compose.material.icons.twotone.MenuBook
@@ -52,6 +53,7 @@ fun SettingsMainContent(
     onNavigateToTyping: () -> Unit,
     onNavigateToDictionary: () -> Unit,
     onNavigateToClipboard: () -> Unit,
+    onNavigateToBackup: () -> Unit,
     onNavigateToPowerMemory: () -> Unit,
     onNavigateToAbout: () -> Unit,
 ) {
@@ -177,6 +179,13 @@ fun SettingsMainContent(
 
             item {
                 SettingsSection(title = "其他") {
+                    SettingsItem(
+                        title = "备份与导入导出",
+                        subtitle = "导入导出设置、个人词库、联想学习与剪贴板",
+                        icon = Icons.TwoTone.ImportExport,
+                        onClick = onNavigateToBackup,
+                    )
+                    SettingsRowDivider()
                     SettingsItem(
                         title = "省电与内存",
                         subtitle = "查看内存占用，手动释放缓存",

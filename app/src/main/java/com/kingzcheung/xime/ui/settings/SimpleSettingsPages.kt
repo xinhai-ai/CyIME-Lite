@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.twotone.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -56,7 +57,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SimplePageScaffold(
+internal fun SimplePageScaffold(
     title: String,
     onBack: () -> Unit,
     content: @Composable (PaddingValues) -> Unit,
@@ -77,7 +78,7 @@ private fun SimplePageScaffold(
 }
 
 @Composable
-private fun SimpleSwitchRow(
+internal fun SimpleSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -468,6 +469,9 @@ fun SimpleDictionarySettingsScreen(onBack: () -> Unit) {
     val baseDirty = extEnabled != appliedExt || tencentEnabled != appliedTencent
     val hasPending = baseDirty || cellState.pending
     val builtinIds = remember { CellDictionaryCatalog.builtins.map { it.id }.toSet() }
+    val localImportedDicts = remember(cellState.installed) {
+        cellState.installed.filter { it.id !in builtinIds }
+    }
     val groupedCells = remember(cellState.installed) {
         cellState.installed
             .filter { it.id in builtinIds }
@@ -577,6 +581,85 @@ fun SimpleDictionarySettingsScreen(onBack: () -> Unit) {
                     }
                 }
             } else {
+                if (localImportedDicts.isNotEmpty()) {
+                    item(key = "cell-local-imported") {
+                        SettingsSection(title = "本地导入的词库") {
+                            localImportedDicts.forEachIndexed { idx, dict ->
+                                val isSelected = dict.id in cellState.selected
+                                val isApplied = dict.id in cellState.applied
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(text = dict.name, style = MaterialTheme.typography.bodyLarge)
+                                        Spacer(Modifier.height(2.dp))
+                                        val engPart = if (dict.english > 0) " · ${dict.english} 英文词" else ""
+                                        Text(
+                                            text = "本地导入 · ${dict.count} 词$engPart",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (isApplied) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "请先关闭该词库并点击「应用词库更改」，再删除",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                return@IconButton
+                                            }
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val store = CellDictionaryManager.store(context)
+                                                        store.remove(dict.id)
+                                                        store.read()
+                                                    }
+                                                }
+                                                res.onSuccess {
+                                                    cellState = it
+                                                    Toast.makeText(context, "已删除「${dict.name}」", Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        err.message ?: "删除失败",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.TwoTone.Delete,
+                                            contentDescription = "删除词库",
+                                            tint = if (isApplied) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            else MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isSelected,
+                                        onCheckedChange = { checked ->
+                                            scope.launch {
+                                                val next = withContext(Dispatchers.IO) {
+                                                    CellDictionaryManager.store(context).select(dict.id, checked)
+                                                    CellDictionaryManager.store(context).read()
+                                                }
+                                                cellState = next
+                                            }
+                                        },
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                if (idx < localImportedDicts.lastIndex) SettingsRowDivider()
+                            }
+                        }
+                    }
+                }
                 groupedCells.forEach { (category, dicts) ->
                     item(key = "cell-cat-$category") {
                         SettingsSection(title = "细胞词库 · $category") {

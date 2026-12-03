@@ -538,4 +538,79 @@ class BackupManagerTest {
         assertEquals(listOf("https://b/"), mirrors("xime_index:\n  base_urls: [\"https://b/\"]\n$newerKey:\n  base_urls: [\"https://a/\"]\n"))
         assertEquals(null, mirrors("unrelated: 1\n"))
     }
+
+    // ---- 原生候选置顶/屏蔽、英文记忆与备份概览（inspectBackup） ----
+
+    @Test
+    fun `local backup includes candidate pins, hidden candidates and english memory only with personal data`() {
+        val files = tempDir.newFolder("files-prefs")
+        listOf(
+            "rime/default.custom.yaml",
+            "rime/${BackupManager.CANDIDATE_PINS_FILE}",
+            "rime/${BackupManager.HIDDEN_CANDIDATES_FILE}",
+            "rime/${EnglishWordMemory.FILE_NAME}",
+            "rime/${EnglishWordMemory.DEMOTED_FILE_NAME}",
+        ).forEach { write(files, it) }
+
+        val plain = BackupManager.localBackupFiles(files, includePersonal = false).map { it.first }
+        assertEquals(listOf("default.custom.yaml"), plain)
+
+        val personal = BackupManager.localBackupFiles(files, includePersonal = true).map { it.first }
+        assertEquals(
+            listOf(
+                BackupManager.HIDDEN_CANDIDATES_FILE,
+                EnglishWordMemory.DEMOTED_FILE_NAME,
+                EnglishWordMemory.FILE_NAME,
+                BackupManager.CANDIDATE_PINS_FILE,
+                "default.custom.yaml",
+            ).sorted(),
+            personal,
+        )
+    }
+
+    @Test
+    fun `restore unpacks candidate pins and hidden candidates into rime dir`() {
+        val filesDir = tempDir.newFolder("files-pins")
+        val bytes = zipOfText(
+            mapOf(
+                "${BackupManager.META_PREFIX}settings.json" to "{}",
+                BackupManager.CANDIDATE_PINS_FILE to "nihao\t你好\t0\n",
+                BackupManager.HIDDEN_CANDIDATES_FILE to "ceshi\t测式\n",
+            )
+        )
+
+        val result = restore(filesDir, bytes)
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertEquals("nihao\t你好\t0\n", File(filesDir, "rime/${BackupManager.CANDIDATE_PINS_FILE}").readText())
+        assertEquals("ceshi\t测式\n", File(filesDir, "rime/${BackupManager.HIDDEN_CANDIDATES_FILE}").readText())
+    }
+
+    @Test
+    fun `inspectBackup reports all included user data categories and clipboard count`() {
+        val clipboardJson = """{"app":"CyIME","items":[{"text":"一","pinned":true},{"text":"二","pinned":false}]}"""
+        val bytes = zipOfText(
+            linkedMapOf(
+                "${BackupManager.META_PREFIX}manifest.json" to """{"format":2,"versionName":"1.0.0-lite","createdAt":1700000000000}""",
+                "${BackupManager.META_PREFIX}settings.json" to """{"dark_mode":{"t":"b","v":true}}""",
+                "${BackupManager.META_PREFIX}files/user_ngram_cache.json" to "{}",
+                "${BackupManager.META_PREFIX}cells/state.json" to "{}",
+                BackupManager.CLIPBOARD_ENTRY to clipboardJson,
+                "rime_ice.userdb/CURRENT" to "MANIFEST-1\n",
+                BackupManager.CANDIDATE_PINS_FILE to "a\t啊\t0\n",
+                EnglishWordMemory.FILE_NAME to "Obsidian\n",
+            )
+        )
+
+        val summary = BackupManager.inspectBackup(bytes)
+        assertEquals("1.0.0-lite", summary.versionName)
+        assertEquals(1700000000000L, summary.createdAt)
+        assertTrue(summary.hasSettings)
+        assertTrue(summary.hasPersonalDict)
+        assertTrue(summary.hasPinsOrHidden)
+        assertTrue(summary.hasEnglishMemory)
+        assertTrue(summary.hasLearningData)
+        assertTrue(summary.hasCellDicts)
+        assertEquals(2, summary.clipboardCount)
+        assertEquals(8, summary.fileCount)
+    }
 }

@@ -90,6 +90,10 @@ class CellDictionaryStore(val directory: File) {
         if (file.exists()) json.decodeFromString<CellDictionaryState>(file.readText()) else CellDictionaryState()
     }
 
+    internal fun invalidateCache() = synchronized(lock) {
+        if (englishIndex?.first == directory) englishIndex = null
+    }
+
     private fun save(state: CellDictionaryState) {
         writeAtomic(File(directory, "state.json"), json.encodeToString(state))
         if (englishIndex?.first == directory) englishIndex = null

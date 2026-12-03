@@ -144,6 +144,10 @@ object BackupManager {
             (!relative.contains('/') && relative.startsWith("custom_pinyin_") && relative.endsWith(".schema.yaml")) ||
             relative.startsWith("themes/")
 
+    /** 原生层保存的候选置顶和候选屏蔽偏好文件（位于 filesDir/rime/）。 */
+    internal const val CANDIDATE_PINS_FILE = "cyime_pins.txt"
+    internal const val HIDDEN_CANDIDATES_FILE = "cyime-hidden-candidates.txt"
+
     /** rime 目录中属于个人词库与学习数据的文件。 */
     internal fun isRimePersonalFile(relative: String): Boolean {
         val first = relative.substringBefore('/')
@@ -155,6 +159,7 @@ object BackupManager {
         return relative.endsWith(".userdb.txt") ||
             (relative.startsWith("custom_phrase") && relative.endsWith(".txt")) ||
             relative == EnglishWordMemory.FILE_NAME || relative == EnglishWordMemory.DEMOTED_FILE_NAME ||
+            relative == CANDIDATE_PINS_FILE || relative == HIDDEN_CANDIDATES_FILE ||
             // 补充词库生成的 user_cyime_cells_* 由补充词库设置重建，不算个人词库
             (relative.startsWith("user_") && !relative.startsWith("user_cyime_cells_") && relative.endsWith(".dict.yaml"))
     }
@@ -227,11 +232,121 @@ object BackupManager {
         return files.size
     }
 
+    /** 备份包内容概览，供恢复前展示确认信息。 */
+    data class BackupSummary(
+        val versionName: String,
+        val createdAt: Long,
+        val hasSettings: Boolean,
+        val hasPersonalDict: Boolean,
+        val hasPinsOrHidden: Boolean,
+        val hasEnglishMemory: Boolean,
+        val hasLearningData: Boolean,
+        val hasCellDicts: Boolean,
+        val clipboardCount: Int,
+        val fileCount: Int,
+    )
+
+    /** 检查备份包内容概览（纯读取，不修改任何文件）。 */
+    fun inspectBackup(bytes: ByteArray): BackupSummary {
+        var versionName = ""
+        var createdAt = 0L
+        var hasSettings = false
+        var hasPersonalDict = false
+        var hasPinsOrHidden = false
+        var hasEnglishMemory = false
+        var hasLearningData = false
+        var hasCellDicts = false
+        var clipboardCount = 0
+        var fileCount = 0
+
+        fun readBounded(stream: ZipInputStream, maxBytes: Int): String? {
+            val out = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            while (true) {
+                val read = stream.read(chunk)
+                if (read < 0) break
+                out.write(chunk, 0, read)
+                if (out.size() > maxBytes) return null
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        ZipInputStream(bytes.inputStream()).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                if (entry.isDirectory) { input.closeEntry(); continue }
+                val name = incomingEntry(entry.name)
+                fileCount++
+                val isMeta = name.startsWith(META_PREFIX)
+                val rel = name.removePrefix(META_PREFIX)
+                when {
+                    isMeta && rel == "manifest.json" -> runCatching {
+                        readBounded(input, 64 * 1024)?.let { text ->
+                            val obj = org.json.JSONObject(text)
+                            versionName = obj.optString("versionName", "")
+                            createdAt = obj.optLong("createdAt", 0L)
+                        }
+                    }
+                    isMeta && rel == "settings.json" -> hasSettings = true
+                    isMeta && rel == "clipboard.json" -> runCatching {
+                        readBounded(input, com.kingzcheung.xime.clipboard.ClipboardImport.MAX_FILE_BYTES)?.let { json ->
+                            clipboardCount = com.kingzcheung.xime.clipboard.ClipboardImport.parse(json).size
+                        }
+                    }
+                    isMeta && rel.startsWith("files/") -> {
+                        val f = rel.removePrefix("files/")
+                        if (f == "user_ngram_cache.json" || f.startsWith("learning-profiles/")) {
+                            hasLearningData = true
+                        }
+                    }
+                    isMeta && rel.startsWith("cells/") -> hasCellDicts = true
+                    !isMeta -> {
+                        val first = name.substringBefore('/')
+                        when {
+                            first.endsWith(".userdb") || name.endsWith(".userdb.txt") ||
+                                (name.startsWith("custom_phrase") && name.endsWith(".txt")) ||
+                                (name.startsWith("user_") && !name.startsWith("user_cyime_cells_") && name.endsWith(".dict.yaml")) ->
+                                hasPersonalDict = true
+                            name == CANDIDATE_PINS_FILE || name == HIDDEN_CANDIDATES_FILE ->
+                                hasPinsOrHidden = true
+                            name == EnglishWordMemory.FILE_NAME || name == EnglishWordMemory.DEMOTED_FILE_NAME ->
+                                hasEnglishMemory = true
+                        }
+                    }
+                }
+                input.closeEntry()
+            }
+        }
+        return BackupSummary(
+            versionName = versionName,
+            createdAt = createdAt,
+            hasSettings = hasSettings,
+            hasPersonalDict = hasPersonalDict,
+            hasPinsOrHidden = hasPinsOrHidden,
+            hasEnglishMemory = hasEnglishMemory,
+            hasLearningData = hasLearningData,
+            hasCellDicts = hasCellDicts,
+            clipboardCount = clipboardCount,
+            fileCount = fileCount,
+        )
+    }
+
     /** 导出到用户选择的文档 Uri。 */
     fun exportTo(context: Context, uri: Uri, includePersonal: Boolean, includeClipboardHistory: Boolean = false): Result<Int> = runCatching {
+        if (includePersonal) {
+            runCatching { com.kingzcheung.xime.association.AssociationManager.flushLearning() }
+        }
         val clipboard = clipboardBackupJson(context, includeClipboardHistory)
         val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("无法写入所选位置")
-        output.use { writeLocalBackup(context, it, includePersonal, clipboard) }
+        output.use { out ->
+            if (includePersonal && com.kingzcheung.xime.rime.RimeEngine.isInitialized()) {
+                com.kingzcheung.xime.rime.RimeEngine.getInstance().withUserDataReadLock {
+                    writeLocalBackup(context, out, includePersonal, clipboard)
+                }
+            } else {
+                writeLocalBackup(context, out, includePersonal, clipboard)
+            }
+        }
     }.onFailure { Log.e(TAG, "exportTo failed", it) }
 
     /** 读取用户选择的备份包；不是 CyIME 备份时拒绝，避免把任意 zip 解进 rime 目录。 */
@@ -259,7 +374,7 @@ object BackupManager {
         }
     }.getOrDefault(false)
 
-    /** 恢复后重新部署 Rime 并刷新自定义布局缓存，使设置立即生效。 */
+    /** 恢复后重新部署 Rime 并刷新自定义布局与联想缓存，使设置立即生效。 */
     suspend fun importBackup(context: Context, bytes: ByteArray): Result<Unit> {
         restoreArchive(context, bytes).onFailure { return Result.failure(it) }
         // 剪贴板记录合并进来，已有的不重复；这一步失败不算恢复失败。
@@ -269,14 +384,17 @@ object BackupManager {
                     .importItems(com.kingzcheung.xime.clipboard.ClipboardImport.parse(json))
             }
         }.onFailure { Log.w(TAG, "restore clipboard failed", it) }
+        runCatching { com.kingzcheung.xime.association.AssociationManager.resetLearningCache() }
+            .onFailure { Log.w(TAG, "reset learning cache failed", it) }
         runCatching { CustomKeyboardLayouts.load(context) }
             .onFailure { Log.w(TAG, "reload custom layouts failed", it) }
-        // 自定义双拼只备份键位表，方案文件按它重新生成。
-        runCatching { DoublePinyinSchemes.install(context, SchemaManager.getRimeDir(context)) }
-            .onFailure { Log.w(TAG, "regenerate double pinyin schemes failed", it) }
+        runCatching {
+            CellDictionaryManager.store(context).invalidateCache()
+            CellDictionaryManager.syncBuiltins(context)
+        }.onFailure { Log.w(TAG, "sync cell dictionaries failed", it) }
         val deployed = runCatching { com.kingzcheung.xime.rime.RimeConfigHelper.redeploy(context) }.getOrDefault(false)
         return if (deployed) Result.success(Unit)
-        else Result.failure(Exception("设置已恢复，但输入方案重新部署失败，请在方案设置中重新部署"))
+        else Result.failure(Exception("设置已恢复，但输入方案重新部署失败，请在词库管理中重新应用"))
     }
 
     /** 校验 zip 条目路径并解压覆盖（rime 文件 + META 元数据路由），Android 入口。 */

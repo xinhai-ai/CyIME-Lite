@@ -9,6 +9,7 @@ object SettingsRoutes {
     const val Typing = "typing"
     const val Dictionary = "dictionary"
     const val ClipboardPanel = "clipboard_panel"
+    const val Backup = "backup"
     const val PowerMemory = "power_memory"
     const val About = "about"
 
