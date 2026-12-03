@@ -1655,7 +1655,8 @@ object SettingsPreferences {
 
     fun isFloatingMode(context: Context, isLandscape: Boolean = false): Boolean {
         val key = if (isLandscape) KEY_FLOATING_MODE_LANDSCAPE else KEY_FLOATING_MODE
-        return getPrefs(context).getBoolean(key, false)
+        // 横屏默认启用悬浮键盘，竖屏默认固定键盘
+        return getPrefs(context).getBoolean(key, isLandscape)
     }
 
     fun setFloatingMode(context: Context, enabled: Boolean, isLandscape: Boolean = false) {

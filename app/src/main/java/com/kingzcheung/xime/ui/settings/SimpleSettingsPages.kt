@@ -99,6 +99,7 @@ fun SimpleThemeSettingsScreen(
     var darkMode by remember { mutableIntStateOf(SettingsPreferences.getDarkMode(context)) }
     var currentTheme by remember { mutableStateOf(SettingsPreferences.getKeyboardTheme(context)) }
     var heightDp by remember { mutableFloatStateOf(SettingsPreferences.getKeyboardHeightDp(context).toFloat()) }
+    var landscapeFloating by remember { mutableStateOf(SettingsPreferences.isFloatingMode(context, isLandscape = true)) }
     val themes = remember { KeyboardThemes.themes.take(8) }
 
     SimplePageScaffold(title = "外观与大小", onBack = onBack) { padding ->
@@ -176,6 +177,20 @@ fun SimpleThemeSettingsScreen(
                             valueRange = 200f..340f,
                         )
                     }
+                }
+            }
+
+            item {
+                SettingsSection(title = "横屏布局") {
+                    SimpleSwitchRow(
+                        title = "横屏悬浮键盘",
+                        subtitle = "横屏打字时自动切换为可自由拖动的悬浮键盘",
+                        checked = landscapeFloating,
+                        onCheckedChange = {
+                            landscapeFloating = it
+                            SettingsPreferences.setFloatingMode(context, it, isLandscape = true)
+                        },
+                    )
                 }
             }
         }

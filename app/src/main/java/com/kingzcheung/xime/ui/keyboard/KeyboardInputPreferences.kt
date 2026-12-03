@@ -146,8 +146,8 @@ data class KeyboardInputPreferences(
     val englishSentenceCaps: Boolean = false,
     /** 逗号键分词（默认关）：空格旁的标点键左下角放 '，打拼音时它和字母键角标里的 ' 都是分词，见 [syllableSplitActive]。 */
     val syllableSplitKey: Boolean = false,
-    /** Shift 键分词（默认关）：打拼音时点 Shift 插入 '，键面写「分词」；没在打拼音时照旧大小写。 */
-    val shiftSyllableSplit: Boolean = false,
+    /** Shift 键分词（默认开）：中文打拼音时点 Shift 插入 '，键面写「分词」；没在打拼音时照旧大小写。 */
+    val shiftSyllableSplit: Boolean = true,
     /**
      * 点一下 Shift 就锁定大写（默认关，用户 11-23 转群友要的）：开着时点一下一直大写，再点一下回小写。
      * 关着照旧：点一下只大写下一个字母，连点两下才锁定。按住、拖到字母上、打拼音时的分词都不变。
@@ -493,7 +493,7 @@ data class KeyboardInputPreferences(
                 // 分不出是不是用户自己关的，所以只认新键；没有新键就是默认开。
                 qwertyPeriodKey = prefs.getBoolean("qwerty_period_key_v2", false),
                 syllableSplitKey = prefs.getBoolean("syllable_split_key", false),
-                shiftSyllableSplit = prefs.getBoolean("shift_syllable_split", false),
+                shiftSyllableSplit = prefs.getBoolean("shift_syllable_split", true),
                 shiftTapLocks = prefs.getBoolean(SHIFT_TAP_LOCKS_KEY, false),
                 japaneseLongVowelKey = JapaneseLongVowelKey.fromName(prefs.getString(JAPANESE_LONG_VOWEL_KEY, null)),
                 sideSymbols = SideSymbolTarget.entries.mapNotNull { target ->
