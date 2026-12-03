@@ -954,8 +954,10 @@ fun SwipeableKeyButton(
             DirectionDiscPreview(discLabels, discDirection, resolvedBackground, resolvedText, contentScale)
         } else {
             // 四向键（14 键双字母键、九键拂动）拖动时在键上画出各方向的触发夹角，手指所在扇区随距离加深（用户 11-22）。
-            if (currentActions.freeDirection) flickPreview?.let { preview ->
-                KeyFlickSector(keyFlickDragDirection(preview, currentActions.upPreviewFromTop, currentActions.downPreviewFromTop),
+            // 注意：必须读 effectiveActions 而非 rememberUpdatedState 包装的 currentActions，
+            // 否则在普通 Box（内联作用域）中读取 currentActions 会与上方的 rememberUpdatedState 写入形成无限 60fps 重组死循环。
+            if (effectiveActions.freeDirection) flickPreview?.let { preview ->
+                KeyFlickSector(keyFlickDragDirection(preview, effectiveActions.upPreviewFromTop, effectiveActions.downPreviewFromTop),
                     MaterialTheme.colorScheme.primary, preview.progress)
             }
             KeyFlickLabels(flickFade, resolvedText, maxWidth.value, maxHeight.value, effectiveSwipeFontSize.value, labelSize,
