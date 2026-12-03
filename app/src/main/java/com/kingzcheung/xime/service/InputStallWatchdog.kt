@@ -16,6 +16,8 @@ internal class InputStallWatchdog(
     private var job: Job? = null
 
     fun start() {
+        // Release 版已关闭 FileLogger，无需每 250ms 唤醒主线程和工作线程发心跳。
+        if (!com.kingzcheung.xime.BuildConfig.DEBUG) return
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.Default) {
             while (isActive) {

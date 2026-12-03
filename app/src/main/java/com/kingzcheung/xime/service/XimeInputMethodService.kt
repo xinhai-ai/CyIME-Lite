@@ -292,6 +292,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     /** P1 observes proposals only; no feature subscribes to them as an execution policy yet. */
     private fun startRuntimeObservation() {
+        // Release 版无任何订阅者，不启动后台周期采样以保持键盘静置 0% CPU。
+        if (!com.kingzcheung.xime.BuildConfig.DEBUG) return
         if (runtimeObserver == null) {
             runtimeObserver = com.kingzcheung.xime.runtime.adaptation.RuntimeObserver(
                 CoroutineScope(serviceScope.coroutineContext + Dispatchers.IO),
