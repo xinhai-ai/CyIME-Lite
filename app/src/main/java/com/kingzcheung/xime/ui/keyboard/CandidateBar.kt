@@ -2134,14 +2134,22 @@ internal fun PreeditLabel(text: String, visuals: CandidateBarVisuals,
             onClickLabel = "编辑拼音", onClick = { onEdit(tap.lettersBefore(slop)) }) else Modifier),
         contentAlignment = Alignment.CenterStart) {
         val shownText = if (onEdit != null) com.kingzcheung.xime.rime.pinyinPreviewText(text) else text
-        // 光标像系统文字光标一样闪（530ms 一亮一灭，用户 10-21 同意）。节拍挂在拼音条上而不是光标位置上：
-        // 移动光标、光标暂时到末尾不显示时都接着原来的节拍走，不会每移一下又从头亮起。
-        // 用计时切换，不用无限动画：无限动画每一帧（120Hz 屏每秒 120 次）都要唤醒界面线程，打拼音的全程一直耗电。
-        var caretOn by remember { mutableStateOf(true) }
-        LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(530); caretOn = !caretOn } }
-        val caretAlpha = if (caretOn) 1f else 0f
         // 折行时在隔音符后面垫零宽空格：tou'ming'du 整串没有空格，不垫就只能从音节中间断开。
         val displayText = if (maxLines > 1) shownText.replace("'", "'\u200B") else shownText
+        // 仅在拼音串中真的存在编辑光标（PREEDIT_CARET）时才闪烁；普通打字候选用不到光标，不启 530ms 定时唤醒，保持静置 0% CPU。
+        val hasCaret = displayText.contains(com.kingzcheung.xime.service.PREEDIT_CARET)
+        var caretOn by remember { mutableStateOf(true) }
+        LaunchedEffect(hasCaret) {
+            if (!hasCaret) {
+                caretOn = true
+                return@LaunchedEffect
+            }
+            while (true) {
+                kotlinx.coroutines.delay(530)
+                caretOn = !caretOn
+            }
+        }
+        val caretAlpha = if (!hasCaret || caretOn) 1f else 0f
         val plainAnnotated = sentenceSelectionText(displayText, LocalSentenceSelection.current.value, visuals.accentColor,
             preeditWithCaret(displayText, visuals.accentColor, textColor, visuals.selectedTextColor, caretAlpha))
         val annotated = (LocalPreeditToneText.current?.let { plainAnnotated.withSameLengthText(it) } ?: plainAnnotated)
