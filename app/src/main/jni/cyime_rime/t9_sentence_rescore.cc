@@ -66,6 +66,16 @@ bool T9InitialsOnly(const string& input) {
   return true;
 }
 
+namespace {
+thread_local std::unordered_map<string, int32_t> g_rescore_ids;
+thread_local const T9NgramModel* g_rescore_ids_model = nullptr;
+}  // namespace
+
+void T9ClearRescoreCache() {
+  std::unordered_map<string, int32_t>().swap(g_rescore_ids);
+  g_rescore_ids_model = nullptr;
+}
+
 void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool ngram_sentence_start,
                         size_t keys_per_syllable, double rime_weight, double tail_correction_margin,
                         double slip_margin, int initials_choices, double initials_margin,
@@ -109,8 +119,8 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
   const bool initials = consonants_only && !keys_per_syllable && initials_choices > 0 && T9InitialsOnly(in);
   if (ngram && (initials || (!consonants_only && groups >= 2))) {
     // Substring -> model word id, kept across keys (consecutive n-bests share most substrings).
-    thread_local std::unordered_map<string, int32_t> ids;
-    thread_local const T9NgramModel* ids_model = nullptr;
+    auto& ids = g_rescore_ids;
+    auto& ids_model = g_rescore_ids_model;
     if (ids_model != ngram || ids.size() > 65536) { ids.clear(); ids_model = ngram; }
     auto word_id = [&](const string& word) {
       auto found = ids.find(word);

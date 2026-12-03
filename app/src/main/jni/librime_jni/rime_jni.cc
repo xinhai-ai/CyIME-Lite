@@ -74,13 +74,12 @@ static volatile bool g_rime_jni_verbose_logging = false;
 
 extern void rime_require_module_lua();
 extern void rime_require_module_octagram();
-extern void rime_require_module_predict();
 extern void rime_require_module_t9();
+extern "C" void cyime_reclaim_native_memory();
 
 static void declare_librime_module_dependencies() {
   rime_require_module_lua();
   rime_require_module_octagram();
-  rime_require_module_predict();
   rime_require_module_t9();
 }
 
@@ -1679,6 +1678,8 @@ public:
         }
         LOGI("New session created: %lu", (unsigned long)session_id_);
         reapplyPageSizeIfNeeded();
+        // 词库编译阶段可能产生数百 MB 临时堆内存，部署结束后立即归还给 OS
+        cyime_reclaim_native_memory();
 
         LOGI("Deployment completed successfully");
         return true;
@@ -1767,6 +1768,7 @@ public:
         // 重新创建session
         session_id_ = rime->create_session();
         reapplyPageSizeIfNeeded();
+        cyime_reclaim_native_memory();
         LOGI("Deploy schema completed: %s", schemaId);
         return true;
     }
@@ -2123,6 +2125,17 @@ Java_com_kingzcheung_xime_rime_RimeEngine_nativeReleaseT9ModelPages(
     T9NgramModel::ReleaseResidentPages();
 }
 
+// 键盘收起闲置或系统触发 onTrimMemory 时回收原生层闲置页与 C++ 堆碎片
+JNIEXPORT void JNICALL
+Java_com_kingzcheung_xime_rime_RimeEngine_nativeReclaimMemory(
+    JNIEnv* env,
+    jobject thiz
+) {
+    (void)env;
+    (void)thiz;
+    cyime_reclaim_native_memory();
+}
+
 // 抽查文件有多少页在内存里：每 stride 页查一页，返回 0~1，打不开返回 -1。
 JNIEXPORT jfloat JNICALL
 Java_com_kingzcheung_xime_rime_RimeEngine_nativeResidentFraction(
@@ -2170,17 +2183,7 @@ Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitialize(
     
     LOGI("Initializing Rime engine with user_dir=%s, shared_dir=%s", user_dir, shared_dir);
     Rime::Instance().startup(user_dir, shared_dir);
-
-    // 初始化 T9 数字序列用户词典持久化路径（全局唯一，不依赖 schema 部署）。
-    // SetFilePath 内部 loaded_ 标志防重复 Open。
-    {
-        static bool t9_db_initialized = false;
-        if (!t9_db_initialized) {
-            rime::T9DigitUserDict::SetFilePath(
-                std::string(user_dir) + "/t9_digit.userdb");
-            t9_db_initialized = true;
-        }
-    }
+    // CyIME Lite 仅保留 26 键全拼，不再启动时预先打开 t9_digit.userdb（节省一个常驻 LevelDB 实例）
 
     env->ReleaseStringUTFChars(user_data_dir, user_dir);
     env->ReleaseStringUTFChars(shared_data_dir, shared_dir);

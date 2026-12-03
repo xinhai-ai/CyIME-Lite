@@ -9,15 +9,11 @@ target_include_directories(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/librime-t9/s
 target_include_directories(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/librime-octagram/src")
 # OctagramT9.patch includes t9_lookup_trace.h (work counters, empty outside the host replay).
 target_include_directories(rime-octagram-objs PRIVATE "${CMAKE_SOURCE_DIR}/librime-t9/src")
-# CyLM decoder (cylm/cylm.cpp, also built alone as libcylm.so): used only when a schema names its files.
+# CyIME Lite: CyLM removed; keep cylm/ header path only for opaque CylmModel* pointer in t9_cylm_sentence.h.
 target_include_directories(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/cylm")
-target_sources(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/cylm/cylm.cpp")
 target_include_directories(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/cyime_rime")
 target_sources(rime-static PRIVATE "${CMAKE_SOURCE_DIR}/cyime_rime/t9_script_options.cc"
                "${CMAKE_SOURCE_DIR}/cyime_rime/t9_cylm_sentence.cc"
                "${CMAKE_SOURCE_DIR}/cyime_rime/t9_sentence_rescore.cc"
                "${CMAKE_SOURCE_DIR}/cyime_rime/full_pinyin_tail.cc"
                "${CMAKE_SOURCE_DIR}/cyime_rime/t9_joint_decoder.cc")
-# Source properties are per directory: set it where rime-static is defined, or main() gets linked in.
-set_source_files_properties("${CMAKE_SOURCE_DIR}/cylm/cylm.cpp" TARGET_DIRECTORY rime-static PROPERTIES COMPILE_DEFINITIONS "CYLM_LIBRARY"
-  COMPILE_OPTIONS "-Wno-unused-result")

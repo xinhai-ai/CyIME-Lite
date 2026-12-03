@@ -57,6 +57,11 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+        externalNativeBuild {
+            cmake {
+                targets += listOf("rime_jni", "cyime_cpubench")
+            }
+        }
 
         buildConfigField("String", "GIT_HASH", "\"${getGitHash()}\"")
         buildConfigField("boolean", "BUNDLED_MODELS", "false")
@@ -138,8 +143,14 @@ android {
     }
 
     androidResources.ignoreAssetsPatterns.add("t9_sentence.onnx")
-    // 不打包不需要的五笔和旧简拼大词库，保留 default.yaml / symbols.yaml 等 Rime 基础配置
-    listOf("wubi86*", "wubi98*", "pinyin_simp*", "handwriting.schema.yaml").forEach {
+    // CyIME Lite 仅保留 26 键全拼（rime_ice），排除未使用的五笔/九键/14键/双拼/仓颉/笔画/注音等资产
+    listOf(
+        "wubi86*", "wubi98*", "pinyin_simp*", "handwriting.schema.yaml",
+        "t9_sentence*", "t9_pinyin*", "pinyin_14jian*", "double_pinyin*",
+        "cyime_t9_*", "cyime_k14_*", "cyime_cangjie*", "cyime_quick*",
+        "cyime_zhuyin*", "cyime_aux_*", "stroke*", "cyime_english*",
+        "cyime_stroke_*", "cyime_zhuyin_*", "cyime_english_words.lua",
+    ).forEach {
         androidResources.ignoreAssetsPatterns.add(it)
     }
     ndkVersion = "27.0.12077973"

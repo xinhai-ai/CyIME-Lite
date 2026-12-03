@@ -1,5 +1,5 @@
 diff --git a/src/rime/algo/spelling.h b/src/rime/algo/spelling.h
-index 5242f6d5..b0660f19 100644
+index 5242f6d..b0660f1 100644
 --- a/src/rime/algo/spelling.h
 +++ b/src/rime/algo/spelling.h
 @@ -27,6 +27,12 @@ struct SpellingProperties {
@@ -16,7 +16,7 @@ index 5242f6d5..b0660f19 100644
    // 疊加運算規則, 將運算規則產生的屬性應用到當前拼寫上
    void Compose(const SpellingProperties& delta);
 diff --git a/src/rime/algo/syllabifier.cc b/src/rime/algo/syllabifier.cc
-index a5751781..7221e33e 100644
+index a575178..5cc2358 100644
 --- a/src/rime/algo/syllabifier.cc
 +++ b/src/rime/algo/syllabifier.cc
 @@ -6,6 +6,7 @@
@@ -98,14 +98,27 @@ index a5751781..7221e33e 100644
  // 判断字符串是否全为数字（九键输入特征；全拼等字母输入不命中）
  static bool IsAllDigits(const string& s) {
    if (s.empty())
-@@ -113,13 +178,80 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -109,17 +174,96 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+ 
+     // see where we can go by advancing a syllable
+     vector<Prism::Match> matches;
+-    set<SyllableId> exact_match_syllables;
++    vector<SyllableId> exact_match_syllables;
++    auto has_exact = [&](SyllableId id) {
++      return std::find(exact_match_syllables.begin(), exact_match_syllables.end(), id) !=
++             exact_match_syllables.end();
++    };
      std::string_view current_input(input.data() + begin_pos,
                                     input.length() - begin_pos);
      prism.CommonPrefixSearch(current_input, &matches);
 +    // CyIME: a doubled letter typed once where two syllables meet (chengong for cheng'gong, xianguan,
 +    // jinian for jin'nian) is a correction ending before the letter the next syllable starts with.
-+    set<std::pair<SyllableId, size_t>> doubled;
-+    set<std::pair<SyllableId, size_t>> extra;
++    vector<std::pair<SyllableId, size_t>> doubled;
++    vector<std::pair<SyllableId, size_t>> extra;
++    auto has_pair = [](const vector<std::pair<SyllableId, size_t>>& v, SyllableId id, size_t len) {
++      for (const auto& p : v) if (p.first == id && p.second == len) return true;
++      return false;
++    };
 +    if (corrector_ && corrector_->CorrectsDoubledLetters()) {
 +      const size_t typed = matches.size();
 +      for (size_t i = 0; i < typed; ++i) {
@@ -116,7 +129,7 @@ index a5751781..7221e33e 100644
 +        SyllableId spelled;
 +        if (prism.GetValue(string{current_input.substr(0, length)} + next, &spelled)) {
 +          matches.push_back({spelled, length});
-+          doubled.insert({spelled, length});
++          if (!has_pair(doubled, spelled, length)) doubled.emplace_back(spelled, length);
 +        }
 +      }
 +    }
@@ -124,8 +137,10 @@ index a5751781..7221e33e 100644
 +    // letter, when the letter looks like an extra key press (zhonng: a key pressed twice; zhpng: o's
 +    // neighbour p touched with it). Spans the typed letters already spell are left alone.
 +    if (corrector_ && corrector_->CorrectsExtraLetters() && current_input.length() >= 3) {
-+      set<size_t> typed_spans;
-+      for (const auto& m : matches) typed_spans.insert(m.length);
++      uint64_t typed_spans_mask = 0;
++      for (const auto& m : matches) {
++        if (m.length < 64) typed_spans_mask |= (uint64_t{1} << m.length);
++      }
 +      const size_t last = (std::min)(current_input.length(), size_t{7}) - 1;
 +      for (size_t k = 1; k < last; ++k) {
 +        if (k >= 2 && current_input[k] == current_input[k - 1]) continue;  // same as dropping k - 1
@@ -137,10 +152,11 @@ index a5751781..7221e33e 100644
 +        prism.CommonPrefixSearch(shortened, &found);
 +        for (const auto& f : found) {
 +          const size_t length = f.length + 1;
-+          if (f.length <= k || typed_spans.count(length) || doubled.count({f.value, length}))
++          const bool in_typed = length < 64 && ((typed_spans_mask & (uint64_t{1} << length)) != 0);
++          if (f.length <= k || in_typed || has_pair(doubled, f.value, length))
 +            continue;
 +          matches.push_back({f.value, length});
-+          doubled.insert({f.value, length});
++          doubled.emplace_back(f.value, length);
 +          // The same key pressed twice (woomen, wozzheng), not a neighbour touched with it (dawojia read as
 +          // daojia): only that reading may join sentences, see ScriptTranslator::extra_letter_sentences_.
 +          // Not the last two letters of the input when the letter is a syllable of its own (dianhuaa): 电话啊 is
@@ -158,15 +174,16 @@ index a5751781..7221e33e 100644
 +                if (props.type == kNormalSpelling && !props.is_correction) { final_particle = true; break; }
 +              }
 +            }
-+            if (!final_particle) extra.insert({f.value, length});
++            if (!final_particle && !has_pair(extra, f.value, length)) extra.emplace_back(f.value, length);
 +          }
 +        }
 +      }
 +    }
      if (corrector_) {
++      exact_match_syllables.reserve(matches.size());
        for (auto& m : matches) {
 -        exact_match_syllables.insert(m.value);
-+        if (!doubled.count({m.value, m.length})) exact_match_syllables.insert(m.value);
++        if (!has_pair(doubled, m.value, m.length) && !has_exact(m.value)) exact_match_syllables.push_back(m.value);
        }
        Corrections corrections;
 -      corrector_->ToleranceSearch(prism, string{current_input}, &corrections,
@@ -182,7 +199,7 @@ index a5751781..7221e33e 100644
        for (const auto& m : corrections) {
          for (auto accessor = prism.QuerySpelling(m.first);
               !accessor.exhausted(); accessor.Next()) {
-@@ -130,6 +262,24 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -130,6 +274,24 @@ int Syllabifier::BuildSyllableGraph(const string& input,
            }
          }
        }
@@ -194,7 +211,7 @@ index a5751781..7221e33e 100644
 +          std::any_of(matches.begin(), matches.end(),
 +                      [&](const Prism::Match& m) { return m.length == current_input.length(); })) {
 +        SyllableId spelled;
-+        if (prism.GetValue(string{current_input} + 'g', &spelled) && !exact_match_syllables.count(spelled)) {
++        if (prism.GetValue(string{current_input} + 'g', &spelled) && !has_exact(spelled)) {
 +          for (auto accessor = prism.QuerySpelling(spelled); !accessor.exhausted(); accessor.Next()) {
 +            auto props = accessor.properties();
 +            if (props.type == kNormalSpelling && !props.is_correction) {
@@ -207,24 +224,32 @@ index a5751781..7221e33e 100644
      }
  
      size_t leading_gap = begin_pos - current_pos;
-@@ -161,14 +311,22 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -151,6 +313,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+         // a spelling evaluates to a set of syllables;
+         // otherwise, it resembles exactly the syllable itself.
+         SpellingAccessor accessor(prism.QuerySpelling(m.value));
++        const bool is_doubled_match = has_pair(doubled, m.value, m.length);
++        const bool is_extra_match = is_doubled_match && has_pair(extra, m.value, m.length);
++        const bool is_exact_match = !is_doubled_match && has_exact(m.value);
+         while (!accessor.exhausted()) {
+           SyllableId syllable_id = accessor.syllable_id();
+           EdgeProperties props(accessor.properties());
+@@ -161,14 +326,20 @@ int Syllabifier::BuildSyllableGraph(const string& input,
              props.end_pos = end_pos;
              // add a syllable with properties to the edge's
              // spelling-to-syllable map
 -            if (corrector_ && exact_match_syllables.find(m.value) ==
 -                                  exact_match_syllables.end()) {
-+            if (corrector_ && (exact_match_syllables.find(m.value) ==
-+                                   exact_match_syllables.end() ||
-+                               doubled.count({m.value, m.length}))) {
++            if (corrector_ && !is_exact_match) {
                props.is_correction = true;
                props.credibility = kCorrectionCredibility;
-+              props.cyime_doubled = doubled.count({m.value, m.length}) > 0;
-+              props.cyime_extra = extra.count({m.value, m.length}) > 0;
++              props.cyime_doubled = is_doubled_match;
++              props.cyime_extra = is_extra_match;
              }
              auto it = spellings.find(syllable_id);
              if (it == spellings.end()) {
                spellings.insert({syllable_id, props});
-+            } else if (doubled.count({m.value, m.length})) {
++            } else if (is_doubled_match) {
 +              // The typed letters already reach this syllable here (a as an abbreviation of an):
 +              // a doubled-letter reading must not turn that into a full spelling. It does replace the
 +              // abbreviation as a correction, though (aniu: an'niu, 按钮).
@@ -232,7 +257,7 @@ index a5751781..7221e33e 100644
              } else {
                it->second.type = (std::min)(it->second.type, props.type);
              }
-@@ -208,9 +366,81 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -208,9 +379,81 @@ int Syllabifier::BuildSyllableGraph(const string& input,
    DLOG(INFO) << "remove stale vertices and edges";
    set<int> good;
    good.insert(farthest);
@@ -315,7 +340,7 @@ index a5751781..7221e33e 100644
    for (int i = farthest - 1; i >= 0; --i) {
      if (graph->vertices.find(i) == graph->vertices.end())
        continue;
-@@ -221,17 +451,47 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -221,17 +464,47 @@ int Syllabifier::BuildSyllableGraph(const string& input,
          graph->edges[i].erase(j++);
          continue;
        }
@@ -364,7 +389,7 @@ index a5751781..7221e33e 100644
            if (k->second.type < edge_type)
              edge_type = k->second.type;
            ++k;
-@@ -245,7 +505,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -245,7 +518,9 @@ int Syllabifier::BuildSyllableGraph(const string& input,
          ++j;
        }
      }
@@ -375,7 +400,7 @@ index a5751781..7221e33e 100644
        DLOG(INFO) << "remove stale vertex at " << i;
        graph->vertices.erase(i);
        graph->edges.erase(i);
-@@ -254,6 +516,47 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -254,6 +529,47 @@ int Syllabifier::BuildSyllableGraph(const string& input,
      // keep the valid vertex
      good.insert(i);
    }
@@ -423,7 +448,7 @@ index a5751781..7221e33e 100644
  
    if (enable_completion_ && farthest < input.length()) {
      DLOG(INFO) << "completion enabled";
-@@ -298,6 +601,23 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -298,6 +614,23 @@ int Syllabifier::BuildSyllableGraph(const string& input,
      }
    }
  
@@ -447,7 +472,7 @@ index a5751781..7221e33e 100644
    graph->input_length = input.length();
    graph->interpreted_length = farthest;
    DLOG(INFO) << "input length: " << graph->input_length;
-@@ -427,7 +747,13 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
+@@ -427,7 +760,13 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
    set<int> good;
    good.insert(farthest);
    SpellingType last_type =
@@ -462,7 +487,7 @@ index a5751781..7221e33e 100644
    for (int i = farthest - 1; i >= 0; --i) {
      if (graph->vertices.find(i) == graph->vertices.end())
        continue;
-@@ -436,15 +762,35 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
+@@ -436,15 +775,35 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
          graph->edges[i].erase(j++);
          continue;
        }
@@ -499,7 +524,7 @@ index a5751781..7221e33e 100644
            if (k->second.type < edge_type)
              edge_type = k->second.type;
            ++k;
-@@ -458,7 +804,9 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
+@@ -458,7 +817,9 @@ bool Syllabifier::TryExtendSyllableGraph(const string& input,
          ++j;
        }
      }
@@ -510,7 +535,7 @@ index a5751781..7221e33e 100644
        graph->vertices.erase(i);
        graph->edges.erase(i);
        continue;
-@@ -541,6 +889,90 @@ void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
+@@ -541,6 +902,90 @@ void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
    }
  }
  
@@ -602,7 +627,7 @@ index a5751781..7221e33e 100644
    for (const auto& start : graph->edges) {
      auto& index(graph->indices[start.first]);
 diff --git a/src/rime/algo/syllabifier.h b/src/rime/algo/syllabifier.h
-index 1d7b77a7..ac3a4a39 100644
+index 1d7b77a..ac3a4a3 100644
 --- a/src/rime/algo/syllabifier.h
 +++ b/src/rime/algo/syllabifier.h
 @@ -9,6 +9,7 @@
@@ -659,7 +684,7 @@ index 1d7b77a7..ac3a4a39 100644
  };
  
 diff --git a/src/rime/common.h b/src/rime/common.h
-index e5dfaf9c..35f26b04 100644
+index e5dfaf9..35f26b0 100644
 --- a/src/rime/common.h
 +++ b/src/rime/common.h
 @@ -31,6 +31,14 @@
@@ -678,7 +703,7 @@ index e5dfaf9c..35f26b04 100644
  #define RIME_THIS_CALL(f) (this->*(f))
  
 diff --git a/src/rime/dict/corrector.cc b/src/rime/dict/corrector.cc
-index 85cac5ce..929f3664 100644
+index 85cac5c..929f366 100644
 --- a/src/rime/dict/corrector.cc
 +++ b/src/rime/dict/corrector.cc
 @@ -9,6 +9,9 @@
@@ -864,7 +889,7 @@ index 85cac5ce..929f3664 100644
  #if 0
    if (!ticket.schema) return nullptr;
 diff --git a/src/rime/dict/corrector.h b/src/rime/dict/corrector.h
-index f363419f..0b6cb28b 100644
+index f363419..0b6cb28 100644
 --- a/src/rime/dict/corrector.h
 +++ b/src/rime/dict/corrector.h
 @@ -17,6 +17,7 @@
@@ -943,8 +968,47 @@ index f363419f..0b6cb28b 100644
  };
  
  template <class... Cs>
+diff --git a/src/rime/dict/dict_compiler.cc b/src/rime/dict/dict_compiler.cc
+index 5996ee2..fc29164 100644
+--- a/src/rime/dict/dict_compiler.cc
++++ b/src/rime/dict/dict_compiler.cc
+@@ -234,13 +234,15 @@ bool DictCompiler::BuildTable(int table_index,
+   Vocabulary vocabulary;
+   // build .table.bin
+   {
+-    map<string, SyllableId> syllable_to_id;
++    hash_map<string, SyllableId> syllable_to_id;
++    syllable_to_id.reserve(collector.syllabary.size() * 2 + 1);
+     SyllableId syllable_id = 0;
+     for (const auto& s : collector.syllabary) {
+       syllable_to_id[s] = syllable_id++;
+     }
+-    for (const auto& r : collector.entries) {
++    for (auto& r : collector.entries) {
+       Code code;
++      code.reserve(r->raw_code.size());
+       for (const auto& s : r->raw_code) {
+         code.push_back(syllable_to_id[s]);
+       }
+@@ -249,13 +251,15 @@ bool DictCompiler::BuildTable(int table_index,
+       auto ls = vocabulary.LocateEntries(code);
+       if (!ls) {
+         LOG(ERROR) << "Error locating entries in vocabulary.";
++        r.reset();
+         continue;
+       }
+       auto e = New<ShortDictEntry>();
+       e->code.swap(code);
+       e->text.swap(r->text);
+       e->weight = log(r->weight > 0 ? r->weight : DBL_EPSILON);
+-      ls->push_back(e);
++      ls->push_back(std::move(e));
++      r.reset();
+     }
+     // release memory in time to reduce memory usage
+     vector<of<RawDictEntry>>().swap(collector.entries);
 diff --git a/src/rime/dict/dictionary.cc b/src/rime/dict/dictionary.cc
-index 1dc47f8f..0e2a7483 100644
+index 1dc47f8..0e2a748 100644
 --- a/src/rime/dict/dictionary.cc
 +++ b/src/rime/dict/dictionary.cc
 @@ -8,6 +8,7 @@
@@ -1322,7 +1386,7 @@ index 1dc47f8f..0e2a7483 100644
    }
    for (auto it = result.begin(); it != result.end();) {
 diff --git a/src/rime/dict/dictionary.h b/src/rime/dict/dictionary.h
-index 8a854007..cd8eb067 100644
+index 8a85400..cd8eb06 100644
 --- a/src/rime/dict/dictionary.h
 +++ b/src/rime/dict/dictionary.h
 @@ -35,7 +35,13 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
@@ -1373,8 +1437,414 @@ index 8a854007..cd8eb067 100644
    // if predictive is true, do an expand search with limit,
    // otherwise do an exact match.
    // return num of matching keys.
+diff --git a/src/rime/dict/entry_collector.cc b/src/rime/dict/entry_collector.cc
+index 48d9402..37b52a9 100644
+--- a/src/rime/dict/entry_collector.cc
++++ b/src/rime/dict/entry_collector.cc
+@@ -5,7 +5,10 @@
+ // 2011-11-27 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <algorithm>
++#include <cstdlib>
++#include <filesystem>
+ #include <fstream>
++#include <string_view>
+ #include <utility>
+ #include <boost/algorithm/string.hpp>
+ #include <rime/algo/strings.h>
+@@ -18,7 +21,12 @@ namespace rime {
+ EntryCollector::EntryCollector() {}
+ 
+ EntryCollector::EntryCollector(Syllabary&& fixed_syllabary)
+-    : syllabary(std::move(fixed_syllabary)), build_syllabary(false) {}
++    : syllabary(std::move(fixed_syllabary)), build_syllabary(false) {
++  syllabary_set_.reserve(syllabary.size() * 2 + 1);
++  for (const auto& s : syllabary) {
++    syllabary_set_.insert(s);
++  }
++}
+ 
+ EntryCollector::~EntryCollector() {}
+ 
+@@ -58,8 +66,20 @@ void EntryCollector::Collect(const path& dict_file) {
+   LOG(INFO) << "collecting entries from " << dict_file;
+   current_dict_file = dict_file.u8string();
+   line_number = 0;
+-  // read table
+-  std::ifstream fin(dict_file.c_str());
++  // Pre-reserve entries vector based on file size (~28 bytes/line heuristic)
++  std::error_code ec;
++  auto fsize = std::filesystem::file_size(dict_file, ec);
++  if (!ec && fsize > 4096) {
++    size_t est = static_cast<size_t>(fsize / 28);
++    if (entries.capacity() < entries.size() + est) {
++      entries.reserve(entries.size() + est);
++    }
++  }
++  // Use a 64 KB read buffer for large dictionary files
++  vector<char> io_buf(64 * 1024);
++  std::ifstream fin;
++  fin.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
++  fin.open(dict_file.c_str());
+   DictSettings settings;
+   if (!settings.LoadDictHeader(fin)) {
+     LOG(ERROR) << "missing dict settings.";
+@@ -75,10 +95,21 @@ void EntryCollector::Collect(const path& dict_file) {
+                << ".";
+     return;
+   }
++  const bool need_collection = bool(preset_vocabulary);
+   bool enable_comment = true;
+   string line;
++  line.reserve(256);
++  std::string_view cols[8];
+   while (getline(fin, line)) {
+-    boost::algorithm::trim_right(line);
++    // Fast in-place right trim (spaces, tabs, CR/LF)
++    while (!line.empty()) {
++      unsigned char ch = static_cast<unsigned char>(line.back());
++      if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') {
++        line.pop_back();
++      } else {
++        break;
++      }
++    }
+     line_number++;
+     // skip empty lines and comments
+     if (line.empty())
+@@ -90,34 +121,46 @@ void EntryCollector::Collect(const path& dict_file) {
+       }
+       continue;
+     }
+-    // read a dict entry
+-    auto row = strings::split(line, "\t");
+-    int num_columns = static_cast<int>(row.size());
+-    if (num_columns <= text_column || row[text_column].empty()) {
++    // Zero-allocation tab split
++    int num_columns = 0;
++    size_t pos = 0;
++    const size_t len = line.size();
++    while (num_columns < 8) {
++      size_t tab = line.find('\t', pos);
++      if (tab == string::npos) {
++        cols[num_columns++] = std::string_view(line.data() + pos, len - pos);
++        break;
++      }
++      cols[num_columns++] = std::string_view(line.data() + pos, tab - pos);
++      pos = tab + 1;
++    }
++    if (num_columns <= text_column || cols[text_column].empty()) {
+       LOG(WARNING) << "Missing entry text at #" << num_entries
+                    << ", line: " << line_number
+                    << " of file: " << current_dict_file << ".";
+       continue;
+     }
+-    const auto& word(row[text_column]);
++    string word(cols[text_column]);
+     string code_str;
+     string weight_str;
+     string stem_str;
+     if (code_column != -1 && num_columns > code_column &&
+-        !row[code_column].empty())
+-      code_str = row[code_column];
++        !cols[code_column].empty())
++      code_str.assign(cols[code_column]);
+     if (weight_column != -1 && num_columns > weight_column &&
+-        !row[weight_column].empty())
+-      weight_str = row[weight_column];
++        !cols[weight_column].empty())
++      weight_str.assign(cols[weight_column]);
+     if (stem_column != -1 && num_columns > stem_column &&
+-        !row[stem_column].empty())
+-      stem_str = row[stem_column];
+-    // collect entry
+-    collection.insert(word);
++        !cols[stem_column].empty())
++      stem_str.assign(cols[stem_column]);
++    // collect entry (only populate collection set when preset_vocabulary will query it)
++    if (need_collection) {
++      collection.insert(word);
++    }
+     if (!code_str.empty()) {
+       CreateEntry(word, code_str, weight_str);
+     } else {
+-      encode_queue.push({word, weight_str});
++      encode_queue.emplace(std::move(word), std::move(weight_str));
+     }
+     if (!stem_str.empty() && !code_str.empty()) {
+       DLOG(INFO) << "add stem '" << word << "': "
+@@ -131,7 +174,34 @@ void EntryCollector::Collect(const path& dict_file) {
+   LOG(INFO) << "num of entries to encode: " << encode_queue.size();
+ }
+ 
++void EntryCollector::PrepareWordTranslations() {
++  if (words_prepared_) return;
++  words_prepared_ = true;
++  translated_words_.reserve(words.size() * 2 + 1);
++  const double kMinimalWeight = 0.05;  // 5%
++  for (auto& kv : words) {
++    auto& vec = kv.second;
++    if (vec.size() > 1) {
++      std::sort(vec.begin(), vec.end(),
++                [](const auto& a, const auto& b) { return a.first < b.first; });
++    }
++    auto tw = total_weight.find(kv.first);
++    const double min_weight = (tw != total_weight.end() ? tw->second : 0.0) * kMinimalWeight;
++    vector<string> codes;
++    codes.reserve(vec.size());
++    for (const auto& v : vec) {
++      if (v.second < min_weight)
++        continue;
++      codes.push_back(v.first);
++    }
++    translated_words_.emplace(kv.first, std::move(codes));
++  }
++}
++
+ void EntryCollector::Finish() {
++  if (!encode_queue.empty() || preset_vocabulary) {
++    PrepareWordTranslations();
++  }
+   while (!encode_queue.empty()) {
+     const auto& phrase(encode_queue.front().first);
+     const auto& weight_str(encode_queue.front().second);
+@@ -155,6 +225,9 @@ void EntryCollector::Finish() {
+   decltype(collection)().swap(collection);
+   decltype(words)().swap(words);
+   decltype(total_weight)().swap(total_weight);
++  decltype(translated_words_)().swap(translated_words_);
++  decltype(syllabary_set_)().swap(syllabary_set_);
++  words_prepared_ = false;
+   LOG(INFO) << "Pass 3: total " << num_entries << " entries collected.";
+ }
+ 
+@@ -165,15 +238,14 @@ void EntryCollector::CreateEntry(const string& word,
+   e->raw_code.FromString(code_str);
+   e->text = word;
+   e->weight = 0.0;
+-  bool scaled = boost::ends_with(weight_str, "%");
++  bool scaled = !weight_str.empty() && weight_str.back() == '%';
+   if ((weight_str.empty() || scaled) && preset_vocabulary) {
+     preset_vocabulary->GetWeightForEntry(e->text, &e->weight);
+   }
+   if (scaled) {
+-    double percentage = 100.0;
+-    try {
+-      percentage = std::stod(weight_str.substr(0, weight_str.length() - 1));
+-    } catch (...) {
++    char* endptr = nullptr;
++    double percentage = std::strtod(weight_str.c_str(), &endptr);
++    if (endptr == weight_str.c_str()) {
+       LOG(WARNING) << "invalid entry definition at #" << num_entries
+                    << ", line: " << line_number
+                    << " of file: " << current_dict_file << ".";
+@@ -181,19 +253,22 @@ void EntryCollector::CreateEntry(const string& word,
+     }
+     e->weight *= percentage / 100.0;
+   } else if (!weight_str.empty()) {  // absolute weight
+-    try {
+-      e->weight = std::stod(weight_str);
+-    } catch (...) {
++    char* endptr = nullptr;
++    double parsed = std::strtod(weight_str.c_str(), &endptr);
++    if (endptr == weight_str.c_str()) {
+       LOG(WARNING) << "invalid entry definition at #" << num_entries
+                    << ", line: " << line_number
+                    << " of file: " << current_dict_file << ".";
+       e->weight = 0.0;
++    } else {
++      e->weight = parsed;
+     }
+   }
+-  // learn new syllables, or check if syllables are in the fixed syllabary.
++  // learn new syllables, or check if syllables are in the fixed syllabary (O(1) hash lookup).
+   for (const string& s : e->raw_code) {
+-    if (syllabary.find(s) == syllabary.end()) {
++    if (syllabary_set_.find(s) == syllabary_set_.end()) {
+       if (build_syllabary) {
++        syllabary_set_.insert(s);
+         syllabary.insert(s);
+       } else {
+         LOG(ERROR) << "dropping entry '" << e->text
+@@ -228,6 +303,16 @@ bool EntryCollector::TranslateWord(const string& word, vector<string>* result) {
+     }
+     return true;
+   }
++  if (words_prepared_) {
++    const auto it = translated_words_.find(word);
++    if (it != translated_words_.end()) {
++      for (const string& code : it->second) {
++        result->push_back(code);
++      }
++      return true;
++    }
++    return false;
++  }
+   const auto& w = words.find(word);
+   if (w != words.end()) {
+     std::sort(w->second.begin(), w->second.end(),
+diff --git a/src/rime/dict/entry_collector.h b/src/rime/dict/entry_collector.h
+index dc39cb7..be5dce8 100644
+--- a/src/rime/dict/entry_collector.h
++++ b/src/rime/dict/entry_collector.h
+@@ -63,6 +63,7 @@ class EntryCollector : public PhraseCollector {
+   void Collect(const path& dict_file);
+   // encode all collected entries
+   void Finish();
++  void PrepareWordTranslations();
+ 
+  protected:
+   the<PresetVocabulary> preset_vocabulary;
+@@ -71,6 +72,9 @@ class EntryCollector : public PhraseCollector {
+   set<string /* word */> collection;
+   WordMap words;
+   WeightMap total_weight;
++  hash_set<string> syllabary_set_;
++  hash_map<string, vector<string>> translated_words_;
++  bool words_prepared_ = false;
+ 
+  private:
+   string current_dict_file;
+diff --git a/src/rime/dict/level_db.cc b/src/rime/dict/level_db.cc
+index 9a2eb3d..47f02a0 100644
+--- a/src/rime/dict/level_db.cc
++++ b/src/rime/dict/level_db.cc
+@@ -5,6 +5,7 @@
+ // 2014-12-04 Chen Gong <chen.sst@gmail.com>
+ //
+ 
++#include <leveldb/cache.h>
+ #include <leveldb/db.h>
+ #include <leveldb/write_batch.h>
+ #include <rime/common.h>
+@@ -51,9 +52,19 @@ struct LevelDbWrapper {
+   leveldb::DB* ptr = nullptr;
+   leveldb::WriteBatch batch;
+ 
++  static leveldb::Cache* SharedBlockCache() {
++    // CyIME Lite: share a single 1 MB LRU block cache across all userdb instances
++    // instead of allocating a separate 8 MB cache per database.
++    static leveldb::Cache* cache = leveldb::NewLRUCache(1024 * 1024);
++    return cache;
++  }
++
+   leveldb::Status Open(const path& file_path, bool readonly) {
+     leveldb::Options options;
+     options.create_if_missing = !readonly;
++    options.write_buffer_size = 256 * 1024;
++    options.block_cache = SharedBlockCache();
++    options.max_open_files = 64;
+     return leveldb::DB::Open(options, file_path.string(), &ptr);
+   }
+ 
+diff --git a/src/rime/dict/mapped_file.cc b/src/rime/dict/mapped_file.cc
+index 5a5f75c..536e82f 100644
+--- a/src/rime/dict/mapped_file.cc
++++ b/src/rime/dict/mapped_file.cc
+@@ -8,12 +8,36 @@
+ //
+ #include <fstream>
+ #include <filesystem>
++#include <mutex>
++#include <unordered_set>
++#if !defined(_WIN32)
++#include <sys/mman.h>
++#endif
+ #include <boost/interprocess/file_mapping.hpp>
+ #include <boost/interprocess/mapped_region.hpp>
+ #include <rime/dict/mapped_file.h>
+ 
+ namespace rime {
+ 
++namespace {
++std::mutex& ReadOnlyRegistryMutex() {
++  static auto* m = new std::mutex();
++  return *m;
++}
++std::unordered_set<MappedFile*>& ReadOnlyRegistry() {
++  static auto* s = new std::unordered_set<MappedFile*>();
++  return *s;
++}
++void RegisterReadOnly(MappedFile* mf) {
++  std::lock_guard<std::mutex> lock(ReadOnlyRegistryMutex());
++  ReadOnlyRegistry().insert(mf);
++}
++void UnregisterReadOnly(MappedFile* mf) {
++  std::lock_guard<std::mutex> lock(ReadOnlyRegistryMutex());
++  ReadOnlyRegistry().erase(mf);
++}
++}  // namespace
++
+ class MappedFileImpl {
+  public:
+   enum OpenMode {
+@@ -46,6 +70,7 @@ class MappedFileImpl {
+ MappedFile::MappedFile(const path& file_path) : file_path_(file_path) {}
+ 
+ MappedFile::~MappedFile() {
++  UnregisterReadOnly(this);
+   if (file_) {
+     file_.reset();
+   }
+@@ -80,6 +105,9 @@ bool MappedFile::OpenReadOnly() {
+   }
+   file_.reset(new MappedFileImpl(file_path_, MappedFileImpl::kOpenReadOnly));
+   size_ = file_->get_size();
++  if (file_) {
++    RegisterReadOnly(this);
++  }
+   return bool(file_);
+ }
+ 
+@@ -88,18 +116,31 @@ bool MappedFile::OpenReadWrite() {
+     LOG(ERROR) << "attempt to open non-existent file '" << file_path_ << "'.";
+     return false;
+   }
++  UnregisterReadOnly(this);
+   file_.reset(new MappedFileImpl(file_path_, MappedFileImpl::kOpenReadWrite));
+   size_ = 0;
+   return bool(file_);
+ }
+ 
+ void MappedFile::Close() {
++  UnregisterReadOnly(this);
+   if (file_) {
+     file_.reset();
+     size_ = 0;
+   }
+ }
+ 
++void MappedFile::AdviseDontNeedAll() {
++#if !defined(_WIN32)
++  std::lock_guard<std::mutex> lock(ReadOnlyRegistryMutex());
++  for (MappedFile* mf : ReadOnlyRegistry()) {
++    if (mf && mf->file_ && mf->file_->get_address() && mf->file_->get_size() > 0) {
++      madvise(mf->file_->get_address(), mf->file_->get_size(), MADV_DONTNEED);
++    }
++  }
++#endif
++}
++
+ bool MappedFile::Exists() const {
+   return std::filesystem::exists(file_path_);
+ }
+diff --git a/src/rime/dict/mapped_file.h b/src/rime/dict/mapped_file.h
+index bd469ee..7be3069 100644
+--- a/src/rime/dict/mapped_file.h
++++ b/src/rime/dict/mapped_file.h
+@@ -121,6 +121,10 @@ class RIME_DLL MappedFile {
+   const path& file_path() const { return file_path_; }
+   size_t file_size() const { return size_; }
+ 
++  // CyIME Lite: drop process page-table residency for all open read-only mapped
++  // dictionary/prism files (madvise MADV_DONTNEED) when the IME goes idle.
++  static void AdviseDontNeedAll();
++
+  private:
+   path file_path_;
+   size_t size_ = 0;
 diff --git a/src/rime/dict/table.cc b/src/rime/dict/table.cc
-index 1b38958e..3c71e700 100644
+index 1b38958..3c71e70 100644
 --- a/src/rime/dict/table.cc
 +++ b/src/rime/dict/table.cc
 @@ -10,6 +10,7 @@
@@ -1629,7 +2099,7 @@ index 1b38958e..3c71e700 100644
          }
        }
 diff --git a/src/rime/dict/table.h b/src/rime/dict/table.h
-index 56d4eef1..0f58b269 100644
+index 56d4eef..0f58b26 100644
 --- a/src/rime/dict/table.h
 +++ b/src/rime/dict/table.h
 @@ -9,6 +9,7 @@
@@ -1721,7 +2191,7 @@ index 56d4eef1..0f58b269 100644
  
    uint32_t dict_file_checksum() const;
 diff --git a/src/rime/dict/user_dictionary.cc b/src/rime/dict/user_dictionary.cc
-index 953c59cf..71918195 100644
+index 953c59c..7191819 100644
 --- a/src/rime/dict/user_dictionary.cc
 +++ b/src/rime/dict/user_dictionary.cc
 @@ -7,9 +7,11 @@
@@ -2055,7 +2525,7 @@ index 953c59cf..71918195 100644
  }
  
 diff --git a/src/rime/dict/user_dictionary.h b/src/rime/dict/user_dictionary.h
-index 7886e494..3fe897ce 100644
+index 7886e49..3fe897c 100644
 --- a/src/rime/dict/user_dictionary.h
 +++ b/src/rime/dict/user_dictionary.h
 @@ -71,6 +71,21 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
@@ -2101,7 +2571,7 @@ index 7886e494..3fe897ce 100644
  
  class UserDictionaryComponent : public UserDictionary::Component {
 diff --git a/src/rime/dict/vocabulary.h b/src/rime/dict/vocabulary.h
-index c7753d94..1396714c 100644
+index c7753d9..1396714 100644
 --- a/src/rime/dict/vocabulary.h
 +++ b/src/rime/dict/vocabulary.h
 @@ -55,6 +55,9 @@ struct DictEntry {
@@ -2115,7 +2585,7 @@ index c7753d94..1396714c 100644
    DictEntry() = default;
    ShortDictEntry ToShort() const { return {text, code, weight}; }
 diff --git a/src/rime/engine.cc b/src/rime/engine.cc
-index 4a54f64c..5f9010e2 100644
+index 4a54f64..5f9010e 100644
 --- a/src/rime/engine.cc
 +++ b/src/rime/engine.cc
 @@ -8,6 +8,7 @@
@@ -2156,7 +2626,7 @@ index 4a54f64c..5f9010e2 100644
    auto c_formatter = Formatter::Require("shape_formatter");
    if (c_formatter) {
 diff --git a/src/rime/gear/memory.cc b/src/rime/gear/memory.cc
-index 9da80fa9..d6443783 100644
+index 9da80fa..d644378 100644
 --- a/src/rime/gear/memory.cc
 +++ b/src/rime/gear/memory.cc
 @@ -128,6 +128,9 @@ bool Memory::ProcessSegmentOnCommit(CommitEntry& commit_entry,
@@ -2170,7 +2640,7 @@ index 9da80fa9..d6443783 100644
    CommitEntry commit_entry(this);
    for (auto& seg : ctx->composition()) {
 diff --git a/src/rime/gear/poet.cc b/src/rime/gear/poet.cc
-index dc647cd3..013aaddb 100644
+index dc647cd..013aadd 100644
 --- a/src/rime/gear/poet.cc
 +++ b/src/rime/gear/poet.cc
 @@ -27,6 +27,8 @@ struct Line {
@@ -2462,7 +2932,7 @@ index dc647cd3..013aaddb 100644
    return results;
  }
 diff --git a/src/rime/gear/poet.h b/src/rime/gear/poet.h
-index 459f31da..ba242aba 100644
+index 459f31d..ba242ab 100644
 --- a/src/rime/gear/poet.h
 +++ b/src/rime/gear/poet.h
 @@ -25,6 +25,11 @@ struct Line;
@@ -2506,7 +2976,7 @@ index 459f31da..ba242aba 100644
  
  }  // namespace rime
 diff --git a/src/rime/gear/script_translator.cc b/src/rime/gear/script_translator.cc
-index 99e45117..e834f39d 100644
+index 99e4511..e834f39 100644
 --- a/src/rime/gear/script_translator.cc
 +++ b/src/rime/gear/script_translator.cc
 @@ -7,6 +7,9 @@
@@ -3959,7 +4429,7 @@ index 99e45117..e834f39d 100644
    return result;
  }
 diff --git a/src/rime/gear/script_translator.h b/src/rime/gear/script_translator.h
-index 28e4f3bf..f7224a31 100644
+index 28e4f3b..f7224a3 100644
 --- a/src/rime/gear/script_translator.h
 +++ b/src/rime/gear/script_translator.h
 @@ -7,6 +7,10 @@
@@ -4121,7 +4591,7 @@ index 28e4f3bf..f7224a31 100644
  
  }  // namespace rime
 diff --git a/src/rime/gear/shape.cc b/src/rime/gear/shape.cc
-index 09748afa..f5a659ca 100644
+index 09748af..f5a659c 100644
 --- a/src/rime/gear/shape.cc
 +++ b/src/rime/gear/shape.cc
 @@ -13,8 +13,17 @@
@@ -4152,8 +4622,168 @@ index 09748afa..f5a659ca 100644
      return kNoop;
    }
    if (key_event.ctrl() || key_event.alt() || key_event.super() ||
+diff --git a/src/rime/gear/simplifier.cc b/src/rime/gear/simplifier.cc
+index a2161c6..7542739 100644
+--- a/src/rime/gear/simplifier.cc
++++ b/src/rime/gear/simplifier.cc
+@@ -27,7 +27,24 @@ namespace rime {
+ // Simplifier
+ 
+ Simplifier::Simplifier(const Ticket& ticket, an<Opencc> opencc)
+-    : Filter(ticket), TagMatching(ticket), opencc_(opencc) {
++    : Filter(ticket), TagMatching(ticket), opencc_(opencc),
++      opencc_attempted_(true) {
++  InitFromTicket();
++}
++
++Simplifier::Simplifier(const Ticket& ticket,
++                       string opencc_config,
++                       path opencc_config_path,
++                       SimplifierComponent* component)
++    : Filter(ticket),
++      TagMatching(ticket),
++      opencc_config_(std::move(opencc_config)),
++      opencc_config_path_(std::move(opencc_config_path)),
++      component_(component) {
++  InitFromTicket();
++}
++
++void Simplifier::InitFromTicket() {
+   if (name_space_ == "filter") {
+     name_space_ = "simplifier";
+   }
+@@ -61,6 +78,22 @@ Simplifier::Simplifier(const Ticket& ticket, an<Opencc> opencc)
+   }
+ }
+ 
++bool Simplifier::EnsureOpencc() {
++  if (opencc_) {
++    return true;
++  }
++  if (opencc_attempted_) {
++    return false;
++  }
++  opencc_attempted_ = true;
++  if (component_) {
++    opencc_ = component_->GetOrCreateOpencc(opencc_config_, opencc_config_path_);
++  } else if (!opencc_config_path_.empty()) {
++    opencc_ = New<Opencc>(opencc_config_path_);
++  }
++  return bool(opencc_);
++}
++
+ class SimplifiedTranslation : public PrefetchTranslation {
+  public:
+   SimplifiedTranslation(an<Translation> translation, Simplifier* simplifier)
+@@ -86,7 +119,7 @@ an<Translation> Simplifier::Apply(an<Translation> translation,
+   if (!engine_->context()->get_option(option_name_)) {  // off
+     return translation;
+   }
+-  if (!opencc_) {
++  if (!EnsureOpencc()) {
+     return translation;
+   }
+   return New<SimplifiedTranslation>(translation, this);
+@@ -158,23 +191,30 @@ bool Simplifier::Convert(const an<Candidate>& original,
+ 
+ SimplifierComponent::SimplifierComponent() {}
+ 
++an<Opencc> SimplifierComponent::GetOrCreateOpencc(
++    const string& opencc_config,
++    const path& opencc_config_path) {
++  an<Opencc> opencc = opencc_map_[opencc_config].lock();
++  if (opencc) {
++    return opencc;
++  }
++  opencc = New<Opencc>(opencc_config_path);
++  opencc_map_[opencc_config] = opencc;
++  return opencc;
++}
++
+ Simplifier* SimplifierComponent::Create(const Ticket& ticket) {
+   string name_space = ticket.name_space;
+   if (name_space == "filter") {
+     name_space = "simplifier";
+   }
+   string opencc_config;
+-  an<Opencc> opencc;
+   if (Config* config = ticket.engine->schema()->config()) {
+     config->GetString(name_space + "/opencc_config", &opencc_config);
+   }
+   if (opencc_config.empty()) {
+     opencc_config = "t2s.json";  // default opencc config file
+   }
+-  opencc = opencc_map_[opencc_config].lock();
+-  if (opencc) {
+-    return new Simplifier(ticket, opencc);
+-  }
+   path opencc_config_path = path(opencc_config);
+   if (opencc_config_path.extension().u8string() == ".ini") {
+     LOG(ERROR) << "please upgrade opencc_config to an opencc 1.0 config file.";
+@@ -191,10 +231,10 @@ Simplifier* SimplifierComponent::Create(const Ticket& ticket) {
+       opencc_config_path = shared_config_path;
+     }
+   }
+-  opencc = New<Opencc>(opencc_config_path);
+-  // 以原始配置中的文件路径作为 key，避免重复查找文件
+-  opencc_map_[opencc_config] = opencc;
+-  return new Simplifier(ticket, opencc);
++  // CyIME Lite: defer OpenCC dictionary loading until the simplifier option is
++  // actually enabled at runtime, avoiding ~2-5 MB heap allocation while off.
++  return new Simplifier(ticket, std::move(opencc_config),
++                        std::move(opencc_config_path), this);
+ }
+ 
+ }  // namespace rime
+diff --git a/src/rime/gear/simplifier.h b/src/rime/gear/simplifier.h
+index 754775e..7bca118 100644
+--- a/src/rime/gear/simplifier.h
++++ b/src/rime/gear/simplifier.h
+@@ -14,10 +14,15 @@
+ namespace rime {
+ 
+ class Opencc;
++class SimplifierComponent;
+ 
+ class Simplifier : public Filter, TagMatching {
+  public:
+   RIME_DLL Simplifier(const Ticket& ticket, an<Opencc> opencc);
++  RIME_DLL Simplifier(const Ticket& ticket,
++                      string opencc_config,
++                      path opencc_config_path,
++                      SimplifierComponent* component);
+ 
+   virtual an<Translation> Apply(an<Translation> translation,
+                                 CandidateList* candidates);
+@@ -29,11 +34,17 @@ class Simplifier : public Filter, TagMatching {
+  protected:
+   enum TipsLevel { kTipsNone, kTipsChar, kTipsAll };
+ 
++  bool EnsureOpencc();
++  void InitFromTicket();
+   void PushBack(const an<Candidate>& original,
+                 CandidateQueue* result,
+                 const string& simplified);
+ 
+   an<Opencc> opencc_;
++  string opencc_config_;
++  path opencc_config_path_;
++  SimplifierComponent* component_ = nullptr;
++  bool opencc_attempted_ = false;
+   // settings
+   TipsLevel tips_level_ = kTipsNone;
+   string option_name_;
+@@ -48,6 +59,8 @@ class SimplifierComponent : public Simplifier::Component {
+  public:
+   SimplifierComponent();
+   Simplifier* Create(const Ticket& ticket);
++  an<Opencc> GetOrCreateOpencc(const string& opencc_config,
++                               const path& opencc_config_path);
+ 
+  private:
+   hash_map<string, weak<Opencc>> opencc_map_;
 diff --git a/src/rime/gear/table_translator.cc b/src/rime/gear/table_translator.cc
-index 67bc2292..e917a348 100644
+index 67bc229..e917a34 100644
 --- a/src/rime/gear/table_translator.cc
 +++ b/src/rime/gear/table_translator.cc
 @@ -76,6 +76,12 @@ an<Candidate> TableTranslation::Peek() {
@@ -4170,7 +4800,7 @@ index 67bc2292..e917a348 100644
      options_->comment_formatter().Apply(&comment);
    }
 diff --git a/src/rime/gear/translator_commons.cc b/src/rime/gear/translator_commons.cc
-index 7fc0f272..0ec06237 100644
+index 7fc0f27..0ec0623 100644
 --- a/src/rime/gear/translator_commons.cc
 +++ b/src/rime/gear/translator_commons.cc
 @@ -7,6 +7,8 @@
@@ -4203,7 +4833,7 @@ index 7fc0f272..0ec06237 100644
    if (user_dict_disabling_patterns_.empty())
      return false;
 diff --git a/src/rime/gear/translator_commons.h b/src/rime/gear/translator_commons.h
-index 6217e5a7..6260089f 100644
+index 6217e5a..6260089 100644
 --- a/src/rime/gear/translator_commons.h
 +++ b/src/rime/gear/translator_commons.h
 @@ -54,6 +54,13 @@ class PhraseSyllabifier {
@@ -4256,7 +4886,7 @@ index 6217e5a7..6260089f 100644
    vector<string> tags_{"abc"};  // invariant: non-empty
    bool contextual_suggestions_ = false;
 diff --git a/src/rime/menu.cc b/src/rime/menu.cc
-index f5cef685..6f7fcbe2 100644
+index f5cef68..6f7fcbe 100644
 --- a/src/rime/menu.cc
 +++ b/src/rime/menu.cc
 @@ -27,7 +27,8 @@ size_t Menu::Prepare(size_t requested) {
@@ -4270,7 +4900,7 @@ index f5cef685..6f7fcbe2 100644
      result_->Next();
    }
 diff --git a/src/rime/menu.h b/src/rime/menu.h
-index 49a19479..a788c70d 100644
+index 49a1947..a788c70 100644
 --- a/src/rime/menu.h
 +++ b/src/rime/menu.h
 @@ -8,6 +8,7 @@
@@ -4309,7 +4939,7 @@ index 49a19479..a788c70d 100644
  
  }  // namespace rime
 diff --git a/src/rime/service.h b/src/rime/service.h
-index a69ae741..76438819 100644
+index a69ae74..7643881 100644
 --- a/src/rime/service.h
 +++ b/src/rime/service.h
 @@ -42,6 +42,7 @@ class Session {

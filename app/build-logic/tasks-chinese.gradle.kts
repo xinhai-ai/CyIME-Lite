@@ -8,7 +8,7 @@ val chineseRevision = "9e66b0729083b37d217312294f6d516c8d7234be"
 val chineseArchiveSha = "85c66668255de755b51d3513ecdc612eada0e0b8d4ea27716a046257f17464e0"
 val chineseRoot = layout.buildDirectory.dir("generated/chinese-assets/rime_ice")
 val chineseTopFiles = setOf("LICENSE", "README.md", "rime_ice.schema.yaml", "rime_ice.dict.yaml",
-    "double_pinyin_flypy.schema.yaml", "melt_eng.schema.yaml", "melt_eng.dict.yaml",
+    "melt_eng.schema.yaml", "melt_eng.dict.yaml",
     "radical_pinyin.schema.yaml", "radical_pinyin.dict.yaml", "symbols_v.yaml", "symbols_caps_v.yaml")
 fun chineseSha(file: File): String {
     val md = MessageDigest.getInstance("SHA-256")
@@ -87,6 +87,7 @@ val prepareChineseDictionaries by tasks.registering {
     inputs.property("revision", chineseRevision)
     inputs.property("sha256", chineseArchiveSha)
     inputs.property("files", chineseTopFiles)
+    inputs.property("cyimeLite26Only", 1)
     inputs.property("qwjrtkPreset", 1)
     inputs.property("cyletix10Preset", 1)
     inputs.property("colemakPreset", 1)
@@ -190,7 +191,10 @@ val prepareChineseDictionaries by tasks.registering {
                 pending.copyTo(archive, overwrite = true)
             } finally { connection.disconnect(); pending.delete() }
         }
-        val root = chineseRoot.get().asFile.apply { mkdirs() }
+        val root = chineseRoot.get().asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
         ZipFile(archive).use { zip ->
             zip.entries().asSequence().filterNot { it.isDirectory }.forEach { entry ->
                 val relative = entry.name.substringAfter('/')
@@ -362,18 +366,19 @@ val prepareChineseDictionaries by tasks.registering {
         val meltEng = File(root, "melt_eng.schema.yaml")
         val lowerFour = "  - derive/^.{4,}\$/\\L\$0/\n"
         check(meltEng.readText().split(lowerFour).size == 2) { "Upstream melt_eng lowercase derivation changed" }
-        meltEng.writeText(meltEng.readText().replace(lowerFour, lowerFour + "  - derive/^[A-Z]{2,3}\$/\\L\$0/\n"))
+        // CyIME Lite: 保留小写/全大写/首字母大写，去掉“前 2~10 个字母大写”的 9 条组合爆炸规则
+        // （原规则让 melt_eng.prism.bin 膨胀至 8.1 MB 并显著拖慢首次部署编译）
+        val meltEngText = meltEng.readText()
+            .replace(lowerFour, lowerFour + "  - derive/^[A-Z]{2,3}\$/\\L\$0/\n")
+            .lineSequence()
+            .filterNot { it.trim().matches(Regex("^-\\s*derive/\\^\\(\\[a-z]\\{(?:[2-9]|10)}\\)/\\\\U\\\$1/\$")) }
+            .joinToString("\n") + "\n"
+        meltEng.writeText(meltEngText)
         acronymFilter.copyTo(File(root, "lua/cyime_acronym_filter.lua"), overwrite = true)
         // English words the user typed by hand come back as candidates (EnglishWordMemory.kt).
         englishMemory.copyTo(File(root, "lua/cyime_en_memory.lua"), overwrite = true)
         // One complete syllable (an, ai, en) keeps its single characters ahead of initial-letter words.
         singleSyllable.copyTo(File(root, "lua/cyime_single_syllable.lua"), overwrite = true)
-        // 中英混输（nihaohello → 你好hello），Rime 选项 cyime_mixed_input 打开才出候选；设置默认关。
-        mixedInput.copyTo(File(root, "lua/cyime_mixed_input.lua"), overwrite = true)
-        // 生僻字（瀺 chan…），Rime 选项 cyime_rare_chars 打开才出候选；设置默认关。表在下面生成。
-        rareChars.copyTo(File(root, "lua/cyime_rare_chars.lua"), overwrite = true)
-        // 打希腊字母名出希腊字母（xita → θ），Rime 选项 cyime_greek_letters 打开才插入；设置默认关。
-        greekLetters.copyTo(File(root, "lua/cyime_greek_letters.lua"), overwrite = true)
         // 时间日期快捷码（sj rq xq dt nl）不再占满第一屏：第一个格式第 2 位，其余在后面 3 个词之后，简拼词照常出。
         shortcutOrder.copyTo(File(root, "lua/cyime_shortcut_order.lua"), overwrite = true)
         val dateLua = File(root, "lua/date_translator.lua")
@@ -625,25 +630,7 @@ val prepareChineseDictionaries by tasks.registering {
             "  translators: [table_translator]\n" +
             "speller:\n  alphabet: \"zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA\"\n  algebra: []\n" +
             "translator:\n  dictionary: cyime_cn_en\n  enable_completion: true\n  enable_sentence: false\n")
-        File(root, "cyime_t9_english.dict.yaml").writeText(
-            "# Generated from bundled rime-ice en_dicts; licenses retained alongside sources.\n" +
-            "---\nname: cyime_t9_english\nversion: \"1\"\nsort: by_weight\n...\n" +
-            english.values.joinToString("\n", postfix = "\n"))
-        File(root, "cyime_k14_english.dict.yaml").writeText(
-            "# Generated from bundled rime-ice en_dicts; licenses retained alongside sources.\n" +
-            "---\nname: cyime_k14_english\nversion: \"1\"\nsort: by_weight\n...\n" +
-            english14.values.joinToString("\n", postfix = "\n"))
-        // English words scheme (assets/rime_chinese/cyime_english.schema.yaml): letters compose first and the
-        // word is chosen from candidates, like pinyin. The bundled frequency-ordered english.txt gives the common
-        // words their order (rank 1 weighs 10000), spelled the way rime-ice spells them where it only has a
-        // capitalised form (i -> I, january -> January); every other literal rime-ice word (letters and
-        // apostrophes only, no abbreviation aliases) follows at weight 1. Codes are lowercase; contractions
-        // also get their code without the apostrophe (dont -> don't). Capitals are derived in the schema.
-        File(root, "cyime_english.dict.yaml").writeText(cyimeEnglishWords(
-            file("src/main/assets/english.txt").readLines(),
-            listOf("en_ext", "en").flatMap { File(root, "en_dicts/$it.dict.yaml").readLines() },
-            file("src/main/assets/english_contractions.txt").readLines(),
-            extraMixed.map { it[0] }.filter { w -> w.all { it in 'A'..'Z' || it in 'a'..'z' } }))
+        // CyIME Lite: 仅保留 26 键全拼，不生成 T9/14 键/纯英文单词独立方案词库（节省打包体积与部署扫描）
 
         // Same engine, dictionary and options as Chinese26; only the keyboard arrangement differs.
         // A sentence-final particle (吧, 呗, 呢…, app/data/sentence_final_particles.txt) is penalised as the first
@@ -743,245 +730,28 @@ val prepareChineseDictionaries by tasks.registering {
             "  sentence_position_final_only: [${particles.joinToString(", ")}]\n" +
             // 把/被 open a verb phrase and never end a sentence: shuoshuobei is 说说呗, not 说说被.
             "  sentence_position_initial_only: [把, 被]\n" +
-            // Sixteen sentences for t9/sentence_rescore to choose from (the menu still shows one); the cutoff
-            // keeps Rime from dropping alternatives whose weight is a word penalty away. Four until 2026-11-17: of 363
-            // wrong first choices on 2000 correctly typed real SMS clauses, the right sentence was not among the
-            // sentences in 9%. 6457 more such clauses: 16 (short input 32) fixed 75 and broke 20; with
-            // t9/rescore_rime_weight 0.15, 8 / 16 fixed 107 and broke 33, 16 / 32 141 and 47, 32 / 64 167 and 58.
-            // Sixteen cost 14.5% of a key (exact instruction counts; 21.8% before Poet::MakeSentences stopped
-            // rebuilding each line's context for every word), and the whole 2026-11-17 batch together is still 5.8%
-            // under the engine it replaces.
-            "  max_sentences: 16\n  sentence_cutoff_threshold: 100\n" +
-            // Sentences of short input (four syllables at most) choose from two words per span, not one: liangkuaile
-            // could only be 两块 + 了, 凉快 never reached a sentence. And after the four n-best, four more whose words
-            // before the last differ (the n-best is often one word with four last characters: 语言过 语言国 语言果
-            // 语言锅, no 预言过). 2026-11-12 cloud engine, 68843 two- to four-character phrases of 51 patterns typed in
-            // full: first choice 48351 -> 50613 (2500 gained, 238 lost); long input keeps one word per span (with two,
-            // 我用纸折成了一个纸船 became 我用指着成了一个只穿).
-            "  sentence_word_homophones: 2\n  sentence_word_max_syllables: 4\n  sentence_other_prefixes: 4\n" +
-            // sentence_near_homophone_margin: a sentence may also use the second dictionary word of a span of letters
-            // when its dictionary weight is within this much (ln) of the first word's; such sentences are searched
-            // in a beam of their own and come after the n-best, so no sentence made before is lost. Long input kept
-            // one word per span, so the word model never saw 我妈 beside 我吗 or 充了 beside 冲了 (49707 : 13049).
-            // The numbers are with t9/near_homophone_penalty below.
-            "  sentence_near_homophone_margin: 3.5\n" +
-            // Short input (the same four syllables) also gets eight sentences to choose from, not four, and long
-            // input goes without the other-prefix sentences. Of the short phrases still wrong with four, the right
-            // one was not among the sentences 1469 times in 1555 (shazhushi: 杀猪是 刹住是 啥注释 啥主食, no 杀猪时).
-            // 68843 short phrases: first choice 50613 -> 50927 (348 gained, 34 lost; of the 36 the two-word change had
-            // made clearly worse, all are right again). Sixteen sentences cost 8% on the per-key p95 of short input,
-            // eight 2%; for all lengths eight cost 5% on long input (cloud engine, rough).
-            // 32 since 2026-11-17, with max_sentences 16 above.
-            "  sentence_short_max_sentences: 32\n")
-            // rime-ice's force_gc translator runs a Lua collection step on every key. librime-lua already does one when
-            // each of its translations is released and a full collection every 256, so this one only costs time:
-            // 2026-11-17 host engine, exact instruction counts over 546 keys: 4.8% of a key; the Lua heap goes from
-            // 0.78 to 0.98 MB, the process +0.4 MB (median), the candidates are the same on every key.
+            // CyIME Lite 未打包 t9_ngram.lm 与 cylm 模型，无模型时多算出的 15~31 条候选句会被直接丢弃。
+            // 收敛造句宽度为 1，大幅降低单键 CPU 耗时，首选项保持不变。
+            "  max_sentences: 1\n  sentence_cutoff_threshold: 100\n" +
+            "  sentence_word_homophones: 1\n  sentence_word_max_syllables: 4\n  sentence_other_prefixes: 0\n" +
+            "  sentence_near_homophone_margin: 0\n" +
+            "  sentence_short_max_sentences: 1\n")
             .also { check(it.contains("\n    - lua_translator@*force_gc")) { "Upstream rime_ice translator list changed" } }
             .lineSequence().filterNot { it.contains("- lua_filter@*long_word_filter") || it.contains("- lua_translator@*force_gc") }
             .flatMap { if (it.contains("- lua_filter@*autocap_filter")) sequenceOf(it, "    - lua_filter@*cyime_shortcut_order", "    - lua_filter@*cyime_acronym_filter",
                 "    - lua_filter@*cyime_single_syllable", "    - lua_filter@*cyime_en_memory")
-                else if (it == "    - script_translator") sequenceOf(it, "    - lua_translator@*cyime_mixed_input",
-                    "    - lua_translator@*cyime_rare_chars") else sequenceOf(it) }
+                else sequenceOf(it) }
             .joinToString("\n")
             .replace("  filters:\n", "  filters:\n    - cyime_candidate_policy\n")
-            // ü typed as u (nusheng 女生, luxing 旅行, meinu 美女): nü and lü also read nu and lu as a fuzzy spelling
-            // at half weight, so 路 努 keep lu and nu where they make the word (lushang 路上, nuli 努力). nu alone now
-            // shows 女 first (was 怒). 2026-11-01 host bench: ü-as-u 1/12 -> 11/12, nothing else changed.
             .replace(vuRule, vuRule + "    - fuzz/^([nl])v\$/\$1u/\n" +
                 // A mixed word's syllable (B站 = Bzhan, cyime_mixed above) is typed in lowercase.
                 "    - abbrev/^(.*[A-Z].*)\$/\\L\$1/\n")
             .also { check(it.split(vuRule).size == 2) { "Upstream v/u spelling rules changed" } }
-            .let { withUserPhraseForms(withGreekLetters(withSymbolNames(withDatetimeHints(it)))) } +
+            .let { withUserPhraseForms(withDatetimeHints(it)) } +
             "\ncyime:\n  candidate_policy: true\n" +
-            // 26-key ranking by the nine-key word n-gram model (docs/development/pinyin26-word-model-20261018.md):
-            // same decoder and model file; initials are not penalized (a letter names its initial, unlike a
-            // keypad digit), a neighbour-corrected word pays t9/correction_penalty, the dictionary beam is
-            // wider for all-initials input and whole-input dictionary words always compete. Learned words
-            // keep their user entry and weigh more (one or two picks bring zdky's 这都可以 back to first).
-            // Without t9_ngram.lm the ordinary Rime path is kept.
-            // 1.14.11 used the nine-key budgets (source 128 / pool 64 / sentence beam 24) and raised tablet
-            // per-key p95 from ~18 to ~55 ms; 16/16/8 is about 7x faster on the computer at nearly the same
-            // accuracy (pinyin26-word-model-20261018.md). Keep only if the tablet p95 stays at the baseline.
-            // Off in 1.14.14 until the tablet p95 has been measured with these budgets.
-            // Since 2026-10-20 the word model only reorders Rime's four sentences (sentence_rescore): the
-            // joint decoder above cost +40% per key, the rescoring +5% for most of the sentence gain. 26-key
-            // never passes the committed text, so the first word is not scored as a sentence start.
-            "\nt9:\n  sentence_rescore: true\n  joint_decoder: false\n  joint_requires_ngram: true\n  source_budget: 16\n  pool_budget: 16\n" +
-            "  dictionary_beam: 64\n  sentence_beam: 8\n  result_budget: 12\n  display_sentences: 1\n" +
-            // 2026-11-23: still one whole sentence (asked 10-10: a long input recommends one sentence), then the
-            // first sentence cut at its word boundaries, longest first, so a wrong tail is fixed by picking the
-            // right head instead of character by character. 2000 real SMS clauses, ten characters and more
-            // four or more actions 22.8% -> 18.6%; the first candidate is the same at every key.
-            // menu_sentences / menu_sentence_margin (more whole sentences when unsure) wait for the user.
-            "  menu_prefixes: 3\n" +
-            "  spelling_penalty: 0\n  word_penalty: 8.0\n  correction_penalty: -9.2\n  whole_input_phrases: 16\n" +
-            "  prefer_user_entries: true\n  ngram_model: t9_ngram\n" +
-            // rescore_rime_weight: share of Rime's own sentence weight added to the word model's score (0 = model alone).
-            // 0.3: 11-10 sweep fixed 又发现一个问题; B站 and SMS together +3, homophone set +37, 26-key must-pass none lost.
-            // 0.15 since 2026-11-17: of 363 wrong first choices on 2000 real SMS clauses, 29% were the word model's
-            // choice overturned by a fixed rule, Rime's weight the largest of them. 6457 clauses, this alone: 45 fixed,
-            // 16 broken; with sixteen sentences 141 / 47.
-            "  ngram_sentence_start: false\n  rescore_rime_weight: 0.15\n  ngram_eos_weight: 0\n  ngram_user_weight: 0.3\n" +
-            // tail_correction_margin: a slip in the last syllable (nihso 你好, jintisn 今天, xiexir 谢谢) leads the typed
-            // abbreviations when the corrected sentence beats them by this margin (ln units; ln 20 like the other typo gates).
-            // 11-11 tablet: the typed readings 你受 / 近体是你 / 歇息人 came first. To be swept on the computer (0 = off).
-            "  tail_correction_margin: 3.0\n" +
-            // slip_correction_margin: a corrected sentence leads a typed one that reads in full when the word model finds
-            // it more likely by this margin for every corrected syllable (ln 10000, like correction_penalty above). One
-            // neighbour-key slip in a sentence nearly always still reads as something (nichifanoema: 你吃饭哦饿吗 led
-            // 你吃饭了吗). 2026-11-13 cloud engine, this rule alone on main: 120 held-out everyday clauses, one slip at
-            // five places each, first choice 382 -> 527 of 600; 4000 short phrases with one slip 2030 -> 2392. Of 68843
-            // correctly typed short phrases 91 changed their first choice, 2 of them right before (nengzhaidao 能摘到 ->
-            // 能找到, tuolaile 拖来了 -> 过来了). Swept on the short-sentence patches: ln 2000 broke 7 of them
-            // (zaipushang 再铺上 -> 在路上) for 528 clauses, ln 100000 none for 509. 0 = off.
-            "  slip_correction_margin: 9.2\n" +
-            // Among corrected sentences every correction after the first pays the margin too (stray-initial input chose
-            // by the word model alone, and a sentence that also dropped a doubled letter led for being a word shorter:
-            // ...butinghuaa 不听话 over 不听话啊). Only matters with translator/cyime_extra_letter_sentences.
-            "  extra_corrections_pay_margin: true\n" +
-            // stray_correction_margin: with an initial standing alone before the last syllable
-            // (translator/cyime_stray_initial_correction above) the corrected sentence led whatever the word model
-            // said, so a word typed by its initials inside full pinyin (l for 了, g for 个, d for 打) lost to a
-            // neighbour-key reading of those initials, more often with the word model than without. Now it leads only
-            // when its score (word model + rescore_rime_weight of Rime's weight) beats the typed choice's by this
-            // margin (ln units; unset: always, as before). correction_lead_bias does not shift it: the never-first
-            // level's note (TypoStrength) relies on corrections still leading where the letters do not read in full by
-            // normal spellings. 2026-11-24 cloud engine (107 + this), bundled model, chosen on 2000 held-out real
-            // clauses: one word typed by its initials 34 -> 62 of 160, real typing 1142 -> 1152 (10 fixed, none
-            // broken), touch and clean typing unchanged; real slips break from 3 on (2 at 3, 25 at 9.2). Confirmed on
-            // 6457 others: initials 122 -> 180 of 600, real typing 3680 -> 3697 (22 fixed, 5 broken), touch 4615 ->
-            // 4613, clean typing and the 1193 must-pass unchanged; the tablet's full model alike.
-            "  stray_correction_margin: 2\n" +
-            // correction_lead_bias: the keyboard's 邻键纠错强度 (TypoStrength.Lead; ln units), added to the three margins a
-            // corrected reading must win by before it leads what was typed: the 2000 times of a corrected word
-            // (candidate_policy.cc), slip_correction_margin and tail_correction_margin above. Not applied on the
-            // omission prism read after a pause. 2.3 (ten times each) is the shipped default since 2026-11-16
-            // (「不要把纠错的词组放到前面」): figures per level in assets/typo_effects.json.
-            "  correction_lead_bias: 2.3\n" +
-            // initials_choices: input typed as initials only (wmjs, xydj) kept the dictionary's order and made no sentence
-            // when a dictionary word had those initials. With a count above 0 the leading whole words and the sentences
-            // made of words are ordered by the same score as full input (word model + rescore_rime_weight of Rime's
-            // weight) and that many lead the menu; 0 keeps the dictionary order.
-            // initials_lead_margin: the dictionary's first word with these initials keeps the first place unless another
-            // candidate's score is higher by this much (ln 7.4). 2026-11-13 cloud engine, 1250 codes of 2-4 letters whose
-            // most likely text is clear in the word model: first choice 1007 -> 1137 without a margin, but 14 of 300
-            // common dictionary words lost the first place to a near tie (jyb 进一步 -> 加油吧, largest lead 1.43) and
-            // the reported zdky 这都可以 to 真的可以 (1.71). With 2.0: 1007 -> 1068, none of them moves.
-            "  initials_choices: 5\n" +
-            "  initials_lead_margin: 2.0\n" +
-            // near_homophone_penalty: what a sentence pays (ln) for each second dictionary word it uses (see
-            // translator/sentence_near_homophone_margin); corrections are judged against the typed choice made
-            // without those sentences, as before. 2026-11-15 cloud engine, 14k cases with public sentences added:
-            // 2.0 lost three right first choices (看到他 -> 看到她, 偷一个 -> 头一个, 实战 -> 施展), 3.0 one, 3.5 pushed
-            // one slip correction out of the first three, 4.0 none; 42 first choices gained (我妈/我吗, 又/有, 再/在).
-            // 3.0 since 2026-11-17, with sixteen sentences and rescore_rime_weight 0.15: 6457 real SMS clauses 149 fixed
-            // and 46 broken (4.0: 141 / 47; 0: 185 / 72); 26-key must-pass 1193: 996 pass (993 before), none broken.
-            "  near_homophone_penalty: 3.0\n" +
-            // final_g_word_margin: a dictionary word read with the final g added (cyime_final_g_correction) leads the
-            // sentence of the typed letters when the word model finds it more likely by this margin (ln 100, the
-            // weight of a correction): 已安装 -14.8 against 一按转 -22.2. Of 68843 correctly typed short phrases 12
-            // changed (很聪敏 -> 很聪明, 灭完 -> 灭亡); at ln 20 it was 23. 0 = off.
-            "  final_g_word_margin: 4.6\n" +
-            "  ngram_dictionary_prior: 0.02\n  ngram_merge_segmentations: false\n" +
-            // CyLM (CyIME-Windows tools/cylm) puts its best sentence first when its files are in the Rime user
-            // directory. Only the 装到我的设备 package carries them; without them the open fails once and Rime's
-            // sentence stays (cyime_rime/t9_cylm_sentence.cc). Same files and settings as t9_pinyin.schema.yaml.
-            // The lexicon is not named *.bin: Rime's deploy (CleanupTrash) moves every *.bin in the user directory to trash/.
-            // Phone-fast tier "D" (cy1-p1e-7, no reranker, beam 8) with the trimmed 45 MB lexicon. On the tablet the
-            // light tier with its reranker missed the 12 ms budget on 97% of keys, the half-size full model on all
-            // of them, and D/E with the 114 MB lexicon added ~5 ms per key and ~280 MB over CyLM off (2026-10-26).
-            // cylm_adapt.tsv is the user's own trigram layer (only in 装到我的设备 packages); nbest 16 and the typo
-            // readings let the replacement rule in t9_cylm_sentence.cc compare Rime's sentence with CyLM's.
-            "\ncylm:\n  lexicon: cylm_lexicon.cylx\n  model: cylm_model.lm\n  adapt: cylm_adapt.tsv\n" +
-            "  params: \"mu=0.04;eos=0.6;abbrev_full=-4;incremental=1;beam=8;per_span=8;per_span_abbrev=16;per_span1=24;" +
-            "nbest=4;t9_beam=6;t9_per_span=6;skip_inner=1;hit_cap=5000;word_cap=50000;id_cap=50000;dec_cap=25000;" +
-            "nbest=16;typo=-3;typo_first=8.4;adapt_add=1.0\"\n" +
-            // With CyLM started while Rime builds its sentence most keys find it done; a key waits at most 6 ms.
-            "  budget_ms: 6\n"
+            // CyIME Lite: 不启用依赖 t9_ngram.lm / cylm 的重排与联合解码，仅保留单句与前缀候选。
+            "\nt9:\n  sentence_rescore: false\n  joint_decoder: false\n  display_sentences: 1\n  menu_prefixes: 3\n"
         check(baseSchema.contains("cyime_neighbor_correction: true"))
-        check(baseSchema.contains("    - lua_translator@*cyime_mixed_input\n    - lua_translator@*cyime_rare_chars\n")) {
-            "Upstream rime_ice translator list changed"
-        }
-        // The 14-key and 注音 schemas (assets/rime_chinese) repeat these sentence rules; keep them the same list.
-        for (schema in listOf("pinyin_14jian", "double_pinyin_flypy_14jian", "cyime_zhuyin")) check(file("src/main/assets/rime_chinese/$schema.schema.yaml").readText().replace("\r\n", "\n")
-            .contains("  sentence_position_final_only: [${particles.joinToString(", ")}]\n")) {
-            "$schema.schema.yaml sentence_position_final_only differs from app/data particle lists"
-        }
-        // The nine-key decoder's sentence-final particles (t9/final_particles) are the same list without measure words.
-        val finalOnly = finalParticles.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
-        check(file("src/main/assets/rime_chinese/t9_pinyin.schema.yaml").readText().replace("\r\n", "\n")
-            .contains("  final_particles: [${finalOnly.joinToString(", ")}]\n")) {
-            "t9_pinyin.schema.yaml final_particles differs from ${finalParticles.name}"
-        }
-        val omissionId = "cyime_omission"
-        val syllables = File(root, "cn_dicts/8105.dict.yaml").useLines { lines ->
-            lines.filterNot { it.startsWith("#") }.mapNotNull { it.split('\t').getOrNull(1) }
-                .filter { it.isNotEmpty() && it.all { c -> c in 'a'..'z' } }.toSortedSet()
-        }
-        val algebra = baseSchema.substringAfter("\nspeller:\n").substringAfter("  algebra:\n")
-            .lineSequence().takeWhile { it.isBlank() || it.startsWith(" ") || it.startsWith("#") }.joinToString("\n")
-        check(algebra.contains("derive/"))
-        File(root, "$omissionId.schema.yaml").writeText(buildString {
-            append("schema:\n  schema_id: $omissionId\n  name: 全拼漏键候选\n  version: '1'\n")
-            append("translator:\n  dictionary: rime_ice\n  prism: $omissionId\n  enable_user_dict: false\n")
-            append("  enable_correction: true\n  cyime_neighbor_correction: true\n")
-            append("speller:\n  algebra:\n").append(algebra.trimEnd()).append('\n')
-            for (syllable in syllables.filter { it.length >= 3 }) {
-                for (shorter in syllable.indices.map { syllable.removeRange(it, it + 1) }.distinct()) {
-                    val rule = if (shorter in syllables) "derive/^$syllable$/$shorter/correction"
-                               else "fuzz/^$syllable$/$shorter/"
-                    append("    - ").append(rule).append('\n')
-                }
-            }
-        })
-        // Auxiliary prisms only used after a pause. Mark derived spellings until all
-        // rules have run so that one edit on a syllable cannot feed another rule.
-        val letters = "abcdefghijklmnopqrstuvwxyz"
-        // The built-in T9 digit pad is 123/456/789. Only a shared edge admits a
-        // substituted digit; a transposition is adjacency in the stream instead.
-        val tapNeighbors = ('2'..'9').associateWith { digit ->
-            val cell = digit - '1'
-            ('2'..'9').filter { other ->
-                val next = other - '1'
-                kotlin.math.abs(cell / 3 - next / 3) + kotlin.math.abs(cell % 3 - next % 3) == 1
-            }.joinToString("")
-        }
-        for (id in listOf("cyime_letter_swap", "cyime_digit_edit", "cyime_digit_tap")) {
-            val numeric = id != "cyime_letter_swap"
-            val taps = id == "cyime_digit_tap"
-            File(root, "$id.schema.yaml").writeText(buildString {
-                append("schema:\n  schema_id: $id\n  name: 拼音纠错索引\n  version: '1'\n")
-                append("translator:\n  dictionary: rime_ice\n  prism: $id\n  enable_user_dict: false\n")
-                append("  enable_completion: false\n  max_homophones: 8\n  max_sentences: 4\n")
-                append("  sentence_cutoff_threshold: 100\n  spelling_hints: 100\n  always_show_comments: true\n")
-                if (id == "cyime_digit_edit") append("cyime_tap_schema: cyime_digit_tap\n")
-                if (taps) {
-                    append("cyime_tap_neighbors:\n")
-                    tapNeighbors.forEach { (digit, neighbors) -> append("  '$digit': '$neighbors'\n") }
-                }
-                append("speller:\n  alphabet: '").append(if (numeric) "23456789" else letters).append("'\n  algebra:\n")
-                for (syllable in syllables.filter { it.length >= 3 }) {
-                    val code = if (numeric) syllable.map { digits[letters.indexOf(it)] }.joinToString("") else syllable
-                    if (taps) {
-                        for (i in code.indices) for (near in tapNeighbors.getValue(code[i])) {
-                            val variant = code.replaceRange(i, i + 1, near.toString())
-                            append("    - fuzz/^$syllable$/~$variant/\n")
-                        }
-                    } else {
-                        val variants = sortedSetOf<String>()
-                        for (i in code.indices) {
-                            if (numeric) variants.add(code.removeRange(i, i + 1))
-                            if (i < code.lastIndex && code[i] != code[i + 1])
-                                variants.add(code.replaceRange(i, i + 2, code.substring(i, i + 2).reversed()))
-                        }
-                        for (variant in variants) append("    - derive/^$syllable$/~$variant/\n")
-                    }
-                }
-                if (numeric) append("    - xlit/$letters/$digits/\n")
-                append("    - xform/^~//\n")
-            })
-        }
         val fullPinyinSchema = baseSchema
             .replace("  prefix: \"uU\"", "  prefix: \"u'\"")
             // 仅在输入 u 且主动输入分词符 '（u'）时进入拆字模式，与所有 u 开头中英词零冲突
@@ -989,12 +759,10 @@ val prepareChineseDictionaries by tasks.registering {
                 "    radical_lookup: \"^uU[a-z]+\$\"",
                 "    radical_lookup: \"^u'[a-z]*\$\""
             )
-            .replace("  dependencies:\n", "  dependencies:\n    - $omissionId\n    - cyime_letter_swap\n    - cyime_cn_en\n") +
-            // full_pinyin/offer_homophone_tails: a whole sentence that ends in a single character also offers the
-            // same sentence with the other common characters of that last syllable (见了你吗 / 见了你妈), up to three
-            // sentences; data/cyime_tail.cyt (public chat, subtitles, wiki). The first choice is never changed.
+            // CyIME Lite: 仅保留必要依赖 cyime_cn_en（以及上游 melt_eng、radical_pinyin），
+            // 移除停顿纠错重型正则 prism（cyime_omission / cyime_letter_swap），大幅缩短首次部署编译时间。
+            .replace("  dependencies:\n", "  dependencies:\n    - cyime_cn_en\n") +
             "\nfull_pinyin:\n  offer_homophone_tails: true\n" +
-            "\ncyime_omission_schema: $omissionId\ncyime_edit_schema: cyime_letter_swap\n" +
             "\ncyime_particle_shortcuts:\n  __include: cyime_particle_shortcuts:/common\n  alphabet: abcdefghijklmnopqrstuvwxyz\n  selected_tail: true\n"
         File(root, "rime_ice.schema.yaml").writeText(fullPinyinSchema)
         // 过滤掉 Android 系统字体无法渲染的 CJK Ext B-I（> U+FFFF）生僻字，避免拆字候选中出现大片空白间隙
@@ -1009,106 +777,6 @@ val prepareChineseDictionaries by tasks.registering {
                 }
             }.joinToString("\n") + "\n"
             radicalDictFile.writeText(filteredRadical, Charsets.UTF_8)
-        }
-        val doublePinyin = File(root, "double_pinyin_flypy.schema.yaml")
-        // Manual syllable split ' (Shift/comma split keys): a' o' e' are 啊 哦 额, any other single key + ' is the
-        // syllables that key starts (v'vs 这种). Spellings carry the ', so input without it is unchanged; same rules
-        // as DoublePinyinScheme.separatorRules for the generated schemes. Upstream keeps abbreviations off.
-        val flypyAbbrevOff = "    # - abbrev/^(.).+\$/\$1/"
-        check(doublePinyin.readText().split(flypyAbbrevOff).size == 2) { "Upstream double_pinyin_flypy algebra changed" }
-        val flypySeparatorRules = listOf("derive/^aa\$/a'/", "derive/^oo\$/o'/", "derive/^ee\$/e'/", "abbrev/^(.).+\$/\$1'/")
-            .joinToString("") { "    - \"$it\"\n" }
-        doublePinyin.writeText(doublePinyin.readText().replace(flypyAbbrevOff, flypySeparatorRules + flypyAbbrevOff))
-        // enable_correction: upstream flypy has no such line, so the replace below never applied and double pinyin had
-        // no corrector at all. With it on, the keyboard decides: 双拼邻键纠错 on sends its layout (full correction), off
-        // sends it marked "~;" so only a pair that spells nothing is corrected (wp for wo had no candidate at all).
-        check(!doublePinyin.readText().contains("enable_correction")) { "Upstream double_pinyin_flypy now sets enable_correction" }
-        // Sentences as in full pinyin (the same position rules, four single-character homophones per syllable, four
-        // n-best) and the same word model choosing among them (t9/sentence_rescore): with Rime's one sentence by
-        // character weights alone, 挺感谢 (tkgjxp) came out 听感谢 and 挺 + word could not be typed at all. Double
-        // pinyin keys carry no vowels, so the rescoring counts a syllable per two keys (rescore_keys_per_syllable).
-        // Without t9_ngram.lm the first sentence stays, as before. Generated double pinyin schemes copy all of it.
-        // 2026-11-26: the word model chooses from as many sentences as in full pinyin. Full pinyin went from four to
-        // sixteen (short input 32), two words per span of short input, other-prefix sentences and the second word of
-        // near weight between 11-12 and 11-17; double pinyin stayed at four sentences of one word per span, so with the
-        // same model the same sentences came out worse than in full pinyin (我吗让我早点回家, 她还在睡觉呢, 要是拖到起点).
-        // Short input is counted in keys here (ScriptTranslation::ShortInput: t9/rescore_keys_per_syllable letters a
-        // syllable; the vowel groups of full pinyin mean nothing in double pinyin). Cloud host engine, 107 lexicon,
-        // public small model, 924 sentences typed clean (hot set both halves, everyday clauses, daily chat): first
-        // choice 649 -> 676 (full model 648 -> 679); 8454 dictionary words and phrases: no first choice changes;
-        // without the model nothing changes. Per key (cloud, rough): median 0.58 -> 0.68 ms, p90 1.03 -> 1.15.
-        doublePinyin.writeText(taiwanForms(doublePinyin.readText()).replace("\ntranslator:\n",
-            "\ntranslator:\n  enable_correction: true\n  cyime_neighbor_correction: true\n" +
-            "  sentence_char_homophones: 4\n  sentence_position_penalty: -2.0\n" +
-            "  sentence_position_final_only: [${particles.joinToString(", ")}]\n" +
-            "  sentence_position_initial_only: [把, 被]\n" +
-            "  max_sentences: 16\n  sentence_cutoff_threshold: 100\n" +
-            "  sentence_word_homophones: 2\n  sentence_word_max_syllables: 4\n  sentence_other_prefixes: 4\n" +
-            "  sentence_near_homophone_margin: 3.5\n  sentence_short_max_sentences: 32\n")
-            .replace("  filters:\n", "  filters:\n    - cyime_candidate_policy\n")
-            // No force_gc translator, as in full pinyin above.
-            .also { check(it.contains("\n    - lua_translator@*force_gc")) { "Upstream double_pinyin_flypy translator list changed" } }
-            .also { check(it.contains("\n    - lua_filter@*autocap_filter")) { "Upstream double_pinyin_flypy filter list changed" } }
-            // English memory as in full pinyin (11-25 他：双拼里打过的 Abc123 也要能补全): the letters typed are the word's.
-            .lineSequence().filterNot { it.contains("- lua_translator@*force_gc") }
-            .flatMap { if (it.contains("- lua_filter@*autocap_filter")) sequenceOf(it, "    - lua_filter@*cyime_en_memory") else sequenceOf(it) }
-            .joinToString("\n")
-            .let { withUserPhraseForms(withGreekLetters(withSymbolNames(withDatetimeHints(it)))) }
-            // 生僻字 also for double pinyin (GitHub #72, same default-off switch): the Lua translator maps the two keys
-            // through this scheme's preedit_format; DoublePinyinScheme copies both lines into every generated scheme.
-            .let { schema ->
-                check(schema.split("    - script_translator\n").size == 2) { "Upstream double_pinyin_flypy translator list changed" }
-                schema.replace("    - script_translator\n", "    - script_translator\n    - lua_translator@*cyime_rare_chars\n") +
-                    "\ncyime_rare_double_pinyin: true\n" +
-                    "\nt9:\n  sentence_rescore: true\n  rescore_keys_per_syllable: 2\n  ngram_model: t9_ngram\n" +
-                    "  ngram_sentence_start: false\n  rescore_rime_weight: 0.15\n  near_homophone_penalty: 3.0\n"
-            })
-        // Double pinyin after a pause (2026-11-16): one key left out, a key pressed twice, two keys swapped. A helper
-        // prism spells every two-key code those ways as well; it is read only after a pause, and candidate_policy.cc
-        // offers one of its readings when the word model finds it likelier than the first candidate by
-        // cyime_pause_correction/margin (without the gate 22 of 670 correctly typed inputs gained a made-up sentence,
-        // with 3.0 none; of 670 slips each, wanted word in the first three: key left out 1% -> 43%, swapped 0 -> 91%,
-        // pressed twice 2% -> 96%). max_keys: the lookup grows with the input. The keyboard's 漏键, 多键, 顺序 switches
-        // reach it as session options. DoublePinyinScheme.pauseSchema writes the same file for the generated schemes.
-        val pauseId = "cyime_pause_double_pinyin_flypy"
-        val flypyAlgebra = doublePinyin.readText().substringAfter("\nspeller:\n").substringAfter("  algebra:\n")
-            .lineSequence().takeWhile { it.isBlank() || it.startsWith("    ") || it.trimStart().startsWith("#") }
-            .filter { it.startsWith("    - ") }.joinToString("") { it + "\n" }
-        check(flypyAlgebra.contains("xlit/") && flypyAlgebra.contains("\$1'/")) { "Upstream double_pinyin_flypy algebra changed" }
-        File(root, "$pauseId.schema.yaml").writeText(
-            "schema:\n  schema_id: $pauseId\n  name: 双拼停顿纠错索引\n  version: '1'\n" +
-            "translator:\n  dictionary: rime_ice\n  prism: $pauseId\n  enable_user_dict: false\n  enable_correction: true\n" +
-            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\n  algebra:\n" + flypyAlgebra +
-            listOf("\$1", "\$2", "\$1\$1\$2", "\$1\$2\$2", "\$2\$1").joinToString("") { "    - fuzz/^([a-z])([a-z])\$/$it/\n" })
-        check(doublePinyin.readText().split("  dependencies:\n").size == 2) { "Upstream double_pinyin_flypy dependencies changed" }
-        doublePinyin.writeText(doublePinyin.readText().replace("  dependencies:\n", "  dependencies:\n    - $pauseId\n") +
-            "\ncyime_omission_schema: $pauseId\n\ncyime_pause_correction:\n  margin: 3.0\n  max_keys: 24\n")
-        // 14-key full pinyin after a pause (2026-11-20, 九键14键纠错方案 A): 14 keys had no correction at all. The input
-        // is merged keys (QETUOADGJZCB, l and m alone), so this prism spells every syllable with merged keys only and
-        // adds it with one key left out, one key pressed twice and two keys typed in the wrong order, inside one
-        // syllable, as fuzzy spellings like the double pinyin pause prism (the reading as typed keeps the lead). Marked
-        // with ~ until all rules have run so that one edit cannot feed another (as cyime_digit_edit). It is read only
-        // after a pause and gated by the word model (cyime_pause_correction in assets/rime_chinese/pinyin_14jian.schema.yaml);
-        // letters: one key a letter, so the slip kind (and its switch) comes from the reading's letters against the keys.
-        val k14PauseId = "cyime_pause_14jian"
-        val k14Key = "[A-Zlm]"
-        File(root, "$k14PauseId.schema.yaml").writeText(buildString {
-            append("schema:\n  schema_id: $k14PauseId\n  name: 14键停顿纠错索引\n  version: '1'\n")
-            append("translator:\n  dictionary: rime_ice\n  prism: $k14PauseId\n  enable_user_dict: false\n")
-            append("speller:\n  alphabet: QETUOADGJZCBlm\n  delimiter: \" '\"\n  algebra:\n")
-            append("    - erase/^[A-Z]\$/\n")
-            append("    - xlit/qwertyuiopasdfghjkzxcvbn/QQEETTUUOOAADDGGJJZZCCBB/\n")
-            for (i in 0..5) append("    - fuzz/^($k14Key{$i})$k14Key($k14Key${if (i == 0) "+" else "*"})\$/~\$1\$2/\n")
-            for (i in 0..5) append("    - fuzz/^($k14Key{$i})($k14Key)($k14Key*)\$/~\$1\$2\$2\$3/\n")
-            for (i in 0..4) append("    - fuzz/^($k14Key{$i})($k14Key)($k14Key)($k14Key*)\$/~\$1\$3\$2\$4/\n")
-            append("    - xform/^~//\n")
-        })
-        // Built-in letter arrangements (settings/BuiltinLetterLayouts.kt): same schema, own ID and name.
-        for ((id, name) in listOf("pinyin_qwjrtk" to "QWJRTK（双拇指）", "pinyin_cyletix10" to "Cyletix10（实验）",
-                "pinyin_colemak" to "Colemak", "pinyin_typewise" to "Typewise")) {
-            File(root, "$id.schema.yaml").writeText(fullPinyinSchema
-                .replace("schema_id: rime_ice", "schema_id: $id")
-                .replace("name: 雾凇拼音", "name: $name"))
         }
 
         // 用户 11-11（B 站）说打不出的字：8105 里没有，原来只在默认关着的生僻字开关里（读音取 rime-ice 41448）。

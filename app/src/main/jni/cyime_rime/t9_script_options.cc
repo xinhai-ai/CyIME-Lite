@@ -255,72 +255,12 @@ const std::unordered_map<string, SyllableId>& T9ScriptOptions::T9SyllableIds(Dic
   return ids;
 }
 
-std::shared_ptr<CylmModel> T9ScriptOptions::T9CylmOpen(const string& lexicon, const string& model,
-                                                       const string& model2, const string& reranker,
-                                                       const string& vocab, const string& params,
-                                                       const string& prefer, const string& adapt) {
-  static std::mutex mutex;
-  static std::map<string, std::shared_ptr<CylmModel>> opened;
-  std::lock_guard<std::mutex> lock(mutex);
-  const string key = lexicon + '\n' + model + '\n' + model2 + '\n' + reranker + '\n' + vocab + '\n' + params +
-                     '\n' + prefer + '\n' + adapt;
-  auto found = opened.find(key);
-  if (found != opened.end()) return found->second;
-  const char* second = model2.empty() ? nullptr : model2.c_str();
-  CylmModel* raw = reranker.empty()
-                       ? cylm_open(lexicon.c_str(), model.c_str(), second, params.c_str())
-                       : cylm_open2(lexicon.c_str(), model.c_str(), second, reranker.c_str(), vocab.c_str(), params.c_str());
-  // Without the reranker CyLM still decodes (only its rescoring is lost), so a reranker that fails to load
-  // does not take the whole model down.
-  const bool without_reranker = !raw && !reranker.empty() &&
-                                (raw = cylm_open(lexicon.c_str(), model.c_str(), second, params.c_str())) != nullptr;
-  std::shared_ptr<CylmModel> handle(raw, [](CylmModel* m) { if (m) cylm_close(m); });
-  if (!handle.get()) handle.reset();
-  else {
-    if (!prefer.empty()) cylm_prefer(handle.get(), prefer.c_str());
-    // Before any session: sessions read the layer when they are created. A missing file (public packages) is
-    // simply no layer. What the user taught it on this device is saved beside it (cylm_learned.tsv, the same
-    // layer plus the learned counts) and read instead when present.
-#ifdef __ANDROID__
-    // Memory diagnosis (adb logcat -s CyLM): heap before and after the user layer; `setprop debug.cyime.cylm_adapt 0`
-    // opens without it, to measure its share.
-    char no_adapt[PROP_VALUE_MAX] = {0};
-    const bool skip_adapt = __system_property_get("debug.cyime.cylm_adapt", no_adapt) > 0 && no_adapt[0] == '0';
-    const double heap_before = mallinfo().uordblks / 1048576.0;
-#else
-    const bool skip_adapt = false;
-#endif
-    if (!adapt.empty() && !skip_adapt) {
-      const string learned = adapt.substr(0, adapt.find_last_of('/') + 1) + "cylm_learned.tsv";
-      if (cylm_adapt(handle.get(), learned.c_str()) < 0) cylm_adapt(handle.get(), adapt.c_str());
-      T9CylmLearnInto(handle.get(), learned);
-    }
-#ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_INFO, "CyLM", "user layer %s: heap %.1f -> %.1f MB", skip_adapt ? "skipped" : "loaded",
-                        heap_before, mallinfo().uordblks / 1048576.0);
-#endif
-    T9CylmWarm(handle.get());
-  }
-#ifdef __ANDROID__
-  // Once per file set and process (adb logcat -s CyLM): whether the schema's CyLM files opened, and if not,
-  // which file is missing and whether the settings alone are the problem.
-  auto size = [](const string& path) -> long long {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    return in ? static_cast<long long>(in.tellg()) : -1;
-  };
-  __android_log_print(handle ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "CyLM",
-                      "%s lexicon=%s(%lld) model=%s(%lld) reranker=%s(%lld) vocab=%lld",
-                      !handle ? "failed to open" : without_reranker ? "opened without reranker (reranker failed)" : "opened",
-                      lexicon.c_str(), size(lexicon), model.c_str(), size(model),
-                      reranker.empty() ? "none" : reranker.c_str(), reranker.empty() ? 0LL : size(reranker),
-                      vocab.empty() ? 0LL : size(vocab));
-  if (!handle) {
-    CylmModel* bare = cylm_open(lexicon.c_str(), model.c_str(), second, "");
-    __android_log_print(ANDROID_LOG_WARN, "CyLM", "same files with default settings: %s", bare ? "open" : "fail");
-    if (bare) cylm_close(bare);
-  }
-#endif
-  return opened[key] = handle;
+std::shared_ptr<CylmModel> T9ScriptOptions::T9CylmOpen(const string&, const string&,
+                                                       const string&, const string&,
+                                                       const string&, const string&,
+                                                       const string&, const string&) {
+  // CyIME Lite: CyLM removed; never open external CyLM models.
+  return nullptr;
 }
 
 }  // namespace rime

@@ -42,6 +42,7 @@ internal object HeapReclaim {
         thread(name = "$TAG-trim", isDaemon = true) {
             runCatching { com.kingzcheung.xime.association.AssociationManager.flushLearning() }
             runCatching { com.kingzcheung.xime.association.AssociationManager.release() }
+            runCatching { com.kingzcheung.xime.rime.RimeEngine.getInstance().reclaimNativeMemory() }
             Runtime.getRuntime().gc()
         }
     }
@@ -63,9 +64,10 @@ internal object HeapReclaim {
         lastRunAt = now
         thread(name = TAG, isDaemon = true) {
             val before = residentMb()
-            // 键盘收起闲置后释放可按需重建的词组联想大内存词表（下次打字自动后台重建）
+            // 键盘收起闲置后释放可按需重建的词组联想大内存词表，并归还 librime 原生层闲置页
             runCatching { com.kingzcheung.xime.association.AssociationManager.flushLearning() }
             runCatching { com.kingzcheung.xime.association.AssociationManager.release() }
+            runCatching { com.kingzcheung.xime.rime.RimeEngine.getInstance().reclaimNativeMemory() }
             Runtime.getRuntime().gc()
             FileLogger.w(TAG, "keyboard hidden: rss ${before} -> ${residentMb()} MB")
         }

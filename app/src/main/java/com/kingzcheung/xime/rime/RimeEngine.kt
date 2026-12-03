@@ -1295,12 +1295,10 @@ class RimeEngine {
         // Skipped while the engine is busy (typing, deploying): the next keyboard show tries again.
         var usesModel = false
         val names = tryLocked(emptyList<String>()) {
-            val dicts = listOfNotNull(getSchemaDictionary(schemaId)) + getSchemaPacks(schemaId)
             val prism = getSchemaString(schemaId, "translator/prism") ?: schemaId
-            // 词组模型只给配了 t9/ngram_model 的方案（九键、14 键、注音）；26 键全拼不读它，不再每次弹键盘把一两百 MB 读回内存。
+            // CyIME Lite: 仅预读体积极小且每键必查的 prism.bin，避免每次弹键盘把数十 MB 主词库 table.bin 整文件拉入常驻内存。
             usesModel = !getSchemaString(schemaId, "t9/ngram_model").isNullOrEmpty()
-            // Most valuable first: every key reads the syllable prism and the main table.
-            listOf("$prism.prism.bin") + dicts.map { "$it.table.bin" }
+            listOf("$prism.prism.bin")
         }
         val files = names.mapNotNull { name ->
             listOf(userDataDir, sharedDataDir).filter { it.isNotEmpty() }
@@ -1389,6 +1387,9 @@ class RimeEngine {
         }
     }
 
+    /** 在引擎锁内读取用户词库目录（例如打包本地备份），避免导出期间 LevelDB 并发写入。 */
+    internal fun <T> withUserDataReadLock(block: () -> T): T = locked { block() }
+
     /** Explicit restore only: never overwrite an open LevelDB or discard an active composition. */
     internal fun restoreUserData(restore: () -> Result<Unit>): Result<Unit> = locked {
         if (isInitialized && (nativeIsMaintaining() || nativeGetInput().orEmpty().isNotEmpty())) {
@@ -1463,6 +1464,7 @@ class RimeEngine {
     private external fun nativePrefetchFile(path: String): Long
     private external fun nativeResidentFraction(path: String, stride: Int): Float
     private external fun nativeReleaseT9ModelPages()
+    private external fun nativeReclaimMemory()
     private external fun nativeGetCurrentSchema(): String?
     private external fun nativeProcessKey(keycode: Int, mask: Int): Boolean
     private external fun nativeProcessKeyAndGetResult(keycode: Int, mask: Int): RimeProcessResult
@@ -2102,7 +2104,22 @@ class RimeEngine {
 
     fun deploySchema(schemaId: String): Boolean {
         if (!isInitialized) return false
-        try { return nativeDeploySchema(schemaId) } finally { sessionReplaced() }
+        return mutateLocked {
+            ensureT9SchemaPatchesForDeployedSchemas(userDataDir)
+            try { nativeDeploySchema(schemaId) } finally { sessionReplaced() }
+        }
+    }
+
+    /**
+     * 回收原生层（librime）闲置内存：对只读 mmap 词库页执行 madvise(MADV_DONTNEED)、
+     * 清理重排线程缓存并触发 mallopt(M_PURGE) 归还 C++ 空闲堆页给系统。
+     */
+    @androidx.annotation.WorkerThread
+    fun reclaimNativeMemory() {
+        if (!isInitialized) return
+        tryLocked(Unit) {
+            nativeReclaimMemory()
+        }
     }
 
     fun updateLastBuildTime() {

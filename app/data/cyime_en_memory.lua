@@ -1,89 +1,167 @@
 --[[
-  CyIME：记住自己打的英文词（Obsidian）。
-  中文 26 键里回车上屏的英文字母串由输入法记到用户目录的 cyime_en_memory.txt（一行一个，按打的大小写，新的在后，
-  见 EnglishWordMemory.kt）；空格或点选上屏、拼写与所打字母相同（不分大小写）且带大写的英文词（打 Obsidian 选了
-  词库的 Obsidian）由这里记下，无痕时不记。词库里没有也能再打出来：
-  - 输入与记住的词相同（打了大写时大小写也要相同）：打了大写或首选本来就是英文时放第一位，否则放第五位，
-    前四个候选不动（回车也会上屏拼音字母，nihao、shi 被记住后不能挤到你好、是前面）。
-  - 输入是记住的词的开头（3 个字母起；英文单词方案只打英文，2 个字母起，#465）：同样的规则放第三位或前四个之后，最近打过的优先，最多两个。
-  输入不是纯字母或文件里没有对应词时不做任何事。
-  字母后面接着点的数字（Abc123，2026-11-25 他问）由输入法连起来记（EnglishWordMemory.kt），打 abc 照样补全出来；选它上屏时
-  这里把它挪到最新。
-  打了大写、前四个候选里有和所打一模一样的（打 Abc，词库是 ABC、Abc）：第一次打也把它放第一位，空格、数字上屏不再变成 ABC。
-  长按删除过的词库英文词（cyime_en_demoted.txt，小写一行一个，见 EnglishWordMemory.kt；2026-11-13 删不掉的英文首选）：
-  只打小写时排到前四个候选之后；打了大写照常。再选它上屏就从文件里去掉，回到原位。
+  CyIME Lite 优化版 cyime_en_memory.lua：
+  - 增加 tags_match：非纯英文字母、长度 <2、或既无大写又未命中任何记住/降权词索引时，
+    Rime 整个跳过该 Lua 滤镜，不创建 LuaTranslation 协程、不进 Lua 循环。
+  - 消除每键 io.open/seek/read/close 磁盘系统调用：首次加载后常驻内存并构建
+    exact 哈希表与 2 字母前缀分桶索引；仅在 commit 写入或间隔 >=10s 时再校验文件变化。
 --]]
 local FILE = "/cyime_en_memory.txt"
 local DEMOTED_FILE = "/cyime_en_demoted.txt"
 local MAX_PREFIX = 2
--- Same limit and compaction as EnglishWordMemory.kt: past twice the limit the file is rewritten with the
--- latest spelling of each word, the newest MAX_WORDS kept.
 local MAX_WORDS = 2000
+local RELOAD_CHECK_INTERVAL_SEC = 10
 
-local cache = { key = nil, words = {} }
+local cache = {
+    key = nil,
+    loaded = false,
+    checked_at = 0,
+    words = {},
+    exact_lower = {},
+    exact_case = {},
+    prefix2_lower = {},
+    prefix2_case = {},
+}
 
-local function load_words()
+local demoted_cache = {
+    key = nil,
+    loaded = false,
+    checked_at = 0,
+    words = {},
+    non_empty = false,
+    prefix2 = {},
+}
+
+local function rebuild_word_index(words)
+    local exact_lower, exact_case = {}, {}
+    local prefix2_lower, prefix2_case = {}, {}
+    local seen = {}
+    -- 新词在后，倒序扫描保证越新优先级越高
+    for i = #words, 1, -1 do
+        local w = words[i]
+        if not seen[w] then
+            seen[w] = true
+            local lw = w:lower()
+            if not exact_lower[lw] then exact_lower[lw] = w end
+            if not exact_case[w] then exact_case[w] = w end
+            if #w >= 2 then
+                local p2l = lw:sub(1, 2)
+                local b1 = prefix2_lower[p2l]
+                if not b1 then b1 = {}; prefix2_lower[p2l] = b1 end
+                b1[#b1 + 1] = w
+
+                local p2c = w:sub(1, 2)
+                local b2 = prefix2_case[p2c]
+                if not b2 then b2 = {}; prefix2_case[p2c] = b2 end
+                b2[#b2 + 1] = w
+            end
+        end
+    end
+    cache.words = words
+    cache.exact_lower = exact_lower
+    cache.exact_case = exact_case
+    cache.prefix2_lower = prefix2_lower
+    cache.prefix2_case = prefix2_case
+end
+
+local function load_words(force)
+    local now = os.time()
+    if not force and cache.loaded and (now - cache.checked_at) < RELOAD_CHECK_INTERVAL_SEC then
+        return cache
+    end
+    cache.checked_at = now
     local dir = rime_api and rime_api.get_user_data_dir and rime_api.get_user_data_dir()
-    if not dir then return {} end
+    if not dir then
+        cache.loaded = true
+        return cache
+    end
     local f = io.open(dir .. FILE, "r")
     if not f then
-        cache.key, cache.words = nil, {}
-        return cache.words
+        if cache.key ~= nil or not cache.loaded then
+            cache.key = nil
+            rebuild_word_index({})
+        end
+        cache.loaded = true
+        return cache
     end
-    -- Size plus the last bytes notice an append, a compaction and a forgotten word alike.
     local size = f:seek("end") or 0
     f:seek("set", math.max(0, size - 64))
     local key = size .. ":" .. (f:read("*a") or "")
-    if key ~= cache.key then
+    if key ~= cache.key or not cache.loaded then
         f:seek("set", 0)
         local words = {}
         for line in f:lines() do
             local w = line:match("^%s*(%a+%d*)%s*$")
             if w then words[#words + 1] = w end
         end
-        cache.key, cache.words = key, words
+        cache.key = key
+        rebuild_word_index(words)
     end
     f:close()
-    return cache.words
+    cache.loaded = true
+    return cache
 end
 
-local demoted_cache = { key = nil, words = {} }
-
--- Lowercase words the user pushed back; re-read when the file changes (size plus its last bytes).
-local function load_demoted()
+local function load_demoted(force)
+    local now = os.time()
+    if not force and demoted_cache.loaded and (now - demoted_cache.checked_at) < RELOAD_CHECK_INTERVAL_SEC then
+        return demoted_cache
+    end
+    demoted_cache.checked_at = now
     local dir = rime_api and rime_api.get_user_data_dir and rime_api.get_user_data_dir()
-    if not dir then return {} end
+    if not dir then
+        demoted_cache.loaded = true
+        return demoted_cache
+    end
     local f = io.open(dir .. DEMOTED_FILE, "r")
     if not f then
-        demoted_cache.key, demoted_cache.words = nil, {}
-        return demoted_cache.words
+        if demoted_cache.key ~= nil or not demoted_cache.loaded then
+            demoted_cache.key = nil
+            demoted_cache.words = {}
+            demoted_cache.non_empty = false
+            demoted_cache.prefix2 = {}
+        end
+        demoted_cache.loaded = true
+        return demoted_cache
     end
     local size = f:seek("end") or 0
     f:seek("set", math.max(0, size - 64))
     local key = size .. ":" .. (f:read("*a") or "")
-    if key ~= demoted_cache.key then
+    if key ~= demoted_cache.key or not demoted_cache.loaded then
         f:seek("set", 0)
         local words = {}
+        local prefix2 = {}
+        local non_empty = false
         for line in f:lines() do
             local w = line:match("^%s*(%a+)%s*$")
-            if w then words[w:lower()] = true end
+            if w then
+                local lw = w:lower()
+                words[lw] = true
+                non_empty = true
+                if #lw >= 2 then prefix2[lw:sub(1, 2)] = true end
+            end
         end
-        demoted_cache.key, demoted_cache.words = key, words
+        demoted_cache.key = key
+        demoted_cache.words = words
+        demoted_cache.non_empty = non_empty
+        demoted_cache.prefix2 = prefix2
     end
     f:close()
-    return demoted_cache.words
+    demoted_cache.loaded = true
+    return demoted_cache
 end
 
--- A pushed-back word picked again comes back: it leaves the file.
 local function undemote(word)
+    local lower = word:lower()
+    local dc = load_demoted(false)
+    if not dc.words[lower] then return end
     local dir = rime_api and rime_api.get_user_data_dir and rime_api.get_user_data_dir()
-    if not dir or not load_demoted()[word:lower()] then return end
+    if not dir then return end
     local f = io.open(dir .. DEMOTED_FILE, "r")
     if not f then return end
     local kept = {}
     for line in f:lines() do
         local w = line:match("^%s*(%a+)%s*$")
-        if w and w:lower() ~= word:lower() then kept[#kept + 1] = w end
+        if w and w:lower() ~= lower then kept[#kept + 1] = w:lower() end
     end
     f:close()
     local tmp = dir .. DEMOTED_FILE .. ".tmp"
@@ -91,39 +169,42 @@ local function undemote(word)
     if not out then return end
     for _, w in ipairs(kept) do out:write(w, "\n") end
     out:close()
-    if not os.rename(tmp, dir .. DEMOTED_FILE) then
-        os.remove(dir .. DEMOTED_FILE)
-        os.rename(tmp, dir .. DEMOTED_FILE)
-    end
+    os.remove(dir .. DEMOTED_FILE)
+    os.rename(tmp, dir .. DEMOTED_FILE)
+    demoted_cache.key = nil
+    load_demoted(true)
 end
 
--- Typed capitals, or an English first candidate, mean English is wanted: the word may lead. Otherwise the first
--- four candidates (Chinese words, the date for rq, …) keep their places.
 local function english_first(cand, upper)
-    return upper or (cand ~= nil and cand.text:match("^%a[%a%p ]*$") ~= nil)
+    if upper then return true end
+    return cand ~= nil and cand.text:match("^%a[%a%d'%-%._]*$") ~= nil
 end
 
--- A committed English word the user typed with capitals is remembered as spelled (Obsidian), so typing obsidian
--- offers it again. Enter on raw letters is remembered by the app (EnglishWordMemory.kt).
 local function remember(word)
     local dir = rime_api and rime_api.get_user_data_dir and rime_api.get_user_data_dir()
     if not dir then return end
-    local words = load_words()
+    local c = load_words(false)
+    local words = c.words
     if words[#words] == word then return end
-    if #words < MAX_WORDS * 2 then
+    if #words + 1 <= MAX_WORDS * 2 then
         local f = io.open(dir .. FILE, "a")
-        if f then
-            f:write(word, "\n")
-            f:close()
-        end
+        if not f then return end
+        f:write(word, "\n")
+        f:close()
+        cache.key = nil
+        load_words(true)
         return
     end
     local kept, seen = {}, {}
-    for i = #words + 1, 1, -1 do
-        local w = words[i] or word
-        if not seen[w] and #kept < MAX_WORDS then
-            seen[w] = true
+    kept[1] = word
+    seen[word:lower()] = true
+    for i = #words, 1, -1 do
+        local w = words[i]
+        local k = w:lower()
+        if not seen[k] then
+            seen[k] = true
             kept[#kept + 1] = w
+            if #kept >= MAX_WORDS then break end
         end
     end
     local tmp = dir .. FILE .. ".tmp"
@@ -131,31 +212,82 @@ local function remember(word)
     if not f then return end
     for i = #kept, 1, -1 do f:write(kept[i], "\n") end
     f:close()
-    if not os.rename(tmp, dir .. FILE) then
-        os.remove(dir .. FILE)
-        os.rename(tmp, dir .. FILE)
-    end
+    os.remove(dir .. FILE)
+    os.rename(tmp, dir .. FILE)
+    cache.key = nil
+    load_words(true)
 end
 
 local function init(env)
+    load_words(true)
+    load_demoted(true)
     env.commit_connection = env.engine.context.commit_notifier:connect(function(ctx)
-        local text, input = ctx:get_commit_text(), ctx.input
-        -- 删过的词再选它就回到原位，无痕时也一样：只是从文件里拿掉，不记下打了什么。
-        if text:match("^%a+$") then undemote(text) end
         if ctx:get_option("_cyime_incognito") then return end
-        if #text >= 2 and #text <= 40 and text:match("^%a+$") and text:find("%u") and text:lower() == input:lower() then
+        local text = ctx:get_commit_text()
+        if #text < 2 or #text > 40 or not text:match("^%a+%d*$") then return end
+        local code = ctx.input
+        if not code:match("^%a+$") then return end
+        local letters = text:match("^%a+")
+        if letters:lower() ~= code:lower() then return end
+        if text:find("%d") then
             remember(text)
-        elseif #text <= 52 and text:match("^%a+%d+$") and text:lower():sub(1, #input) == input:lower() then
-            -- A remembered word with digits (Abc123) picked again moves to the newest.
-            for _, w in ipairs(load_words()) do
-                if w == text then remember(text) break end
-            end
+            return
         end
+        undemote(text)
+        if text:find("%u") then remember(text) end
     end)
 end
 
 local function fini(env)
     if env.commit_connection then env.commit_connection:disconnect() end
+end
+
+local function match_words(code, is_english_schema)
+    local c = load_words(false)
+    local lower = code:lower()
+    local upper = code:find("%u") ~= nil
+    local typed = upper and code or lower
+    local exact = upper and c.exact_case[typed] or c.exact_lower[typed]
+    local prefixes = {}
+    local min_prefix = is_english_schema and 2 or 3
+    if #lower >= min_prefix then
+        local bucket = upper and c.prefix2_case[typed:sub(1, 2)] or c.prefix2_lower[lower:sub(1, 2)]
+        if bucket then
+            local n = #typed
+            for i = 1, #bucket do
+                local w = bucket[i]
+                local lw = upper and w or w:lower()
+                if lw ~= typed and lw:sub(1, n) == typed then
+                    prefixes[#prefixes + 1] = w
+                    if #prefixes >= MAX_PREFIX then break end
+                end
+            end
+        end
+    end
+    return exact, prefixes, upper
+end
+
+local function tags_match(seg, env)
+    local code = env.engine.context.input
+    local len = #code
+    if len < 2 or len > 40 or not code:match("^%a+$") then
+        return false
+    end
+    -- 大写字母开头或含大写：需要走英文优先排序
+    if code:find("%u") ~= nil then
+        return true
+    end
+    local is_en = env.engine.schema.schema_id == "cyime_english"
+    -- 命中用户降权词表
+    if not is_en then
+        local dc = load_demoted(false)
+        if dc.non_empty and dc.prefix2[code:sub(1, 2)] then
+            return true
+        end
+    end
+    -- 命中已记住英文词的精确匹配或前缀匹配
+    local exact, prefixes = match_words(code, is_en)
+    return exact ~= nil or #prefixes > 0
 end
 
 local function remembered_order(input, env, yield)
@@ -164,27 +296,8 @@ local function remembered_order(input, env, yield)
         for cand in input:iter() do yield(cand) end
         return
     end
-    local words = load_words()
-    local lower = code:lower()
-    -- Typed capitals spell the word: KFC does not bring back a remembered lowercase kfc.
-    local upper = code:find("%u") ~= nil
-    local typed = upper and code or lower
-    local exact, prefixes, seen = nil, {}, {}
-    -- Chinese 26 keys wait for 3 letters (two are mostly pinyin); the English words schema only types English.
-    local min_prefix = env.engine.schema.schema_id == "cyime_english" and 2 or 3
-    for i = #words, 1, -1 do
-        local w = words[i]
-        local lw = upper and w or w:lower()
-        if not seen[w] then
-            seen[w] = true
-            if lw == typed then
-                exact = exact or w
-            elseif #lower >= min_prefix and #prefixes < MAX_PREFIX and lw:sub(1, #typed) == typed then
-                prefixes[#prefixes + 1] = w
-            end
-        end
-    end
-    -- Typed capitals: a candidate spelled exactly as typed may still lead (below), remembered or not.
+    local is_en = env.engine.schema.schema_id == "cyime_english"
+    local exact, prefixes, upper = match_words(code, is_en)
     if not exact and #prefixes == 0 and not upper then
         for cand in input:iter() do yield(cand) end
         return
@@ -193,7 +306,6 @@ local function remembered_order(input, env, yield)
     local head, rest_started = {}, false
     local function emit_head()
         local offset = english_first(head[1], upper) and 0 or 4
-        -- Abc typed, the dictionary has ABC before Abc: the one spelled as typed goes first, first time too.
         local own
         if not exact and upper and #code >= 2 then
             for _, cand in ipairs(head) do
@@ -218,7 +330,6 @@ local function remembered_order(input, env, yield)
                 if not inserted[head[i].text] then out[#out + 1] = head[i] end
                 i = i + 1
             else
-                -- Fewer candidates than the slot: the remaining words follow.
                 for k, list in pairs(slots) do
                     for _, text in ipairs(list) do add(text) end
                     slots[k] = nil
@@ -245,15 +356,14 @@ local function remembered_order(input, env, yield)
     if not rest_started then emit_head() end
 end
 
--- Pushed-back dictionary English words (lowercase input only) wait until four other candidates have gone out; when
--- the input itself is such a word (mean), its English completions (means, meaning) wait too, or one of them led.
 local function cyime_en_memory(input, env)
     local code = env.engine.context.input
-    local demoted = (code:match("^%l+$") and env.engine.schema.schema_id ~= "cyime_english") and load_demoted() or nil
-    if not demoted or next(demoted) == nil then
+    local dc = (code:match("^%l+$") and env.engine.schema.schema_id ~= "cyime_english") and load_demoted(false) or nil
+    if not dc or not dc.non_empty then
         remembered_order(input, env, yield)
         return
     end
+    local demoted = dc.words
     local held, emitted = {}, 0
     local typed_demoted = demoted[code] == true
     local function emit(cand)
@@ -273,4 +383,4 @@ local function cyime_en_memory(input, env)
     for _, h in ipairs(held) do yield(h) end
 end
 
-return { init = init, func = cyime_en_memory, fini = fini }
+return { init = init, func = cyime_en_memory, fini = fini, tags_match = tags_match }

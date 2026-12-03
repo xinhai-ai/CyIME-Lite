@@ -342,13 +342,23 @@ object RimeConfigHelper {
         synchronized(deploymentLock) {
             store.activate(selected.selected, selected.selectedEnglish) { ids, english, revision ->
                 val bindings = manager.prepare(context, ids, english, revision)
-                // Recreate the live session, as ordinary incremental maintenance retains loaded tables.
-                // Native compilation still reuses unchanged dictionaries by checksum.
-                val usable = engine.deploy() && deploymentUsable(context) &&
+                // 优先走单方案定向部署 rime_ice（仅重编变更的词库或细胞词库 pack，避免删除 installation.yaml 触发全量维护）
+                val rimeDir = File(user)
+                val buildDir = File(rimeDir, "build")
+                val hasCompiledList = File(buildDir, "default.yaml").isFile
+                val fastDeployed = hasCompiledList && engine.deploySchema("rime_ice")
+                val deployed = if (fastDeployed && deploymentUsable(context)) {
+                    engine.updateLastBuildTime()
+                    true
+                } else {
+                    engine.deploy()
+                }
+                val usable = deployed && deploymentUsable(context) &&
                     manager.verify(context, bindings)
                 SettingsPreferences.setDeploymentDone(context, usable)
                 check(usable) { "词库编译失败，已保留待应用选择" }
                 storeDeploymentHash(context)
+                engine.reclaimNativeMemory()
                 preparedInProcess = true
             }
         }
@@ -385,8 +395,7 @@ object RimeConfigHelper {
         // 进共享日志：升级后第一次弹键盘慢时，看内置资源核对、替换用了多久。
         if (bundledChanged) FileLogger.w(TAG, "Bundled assets updated in ${android.os.SystemClock.elapsedRealtime() - bundledStartedAt}ms")
         applyBaseDictToggles(context, rimeDir)
-        com.kingzcheung.xime.settings.ChineseSchemas.installOptionalLayoutSchemas(context, rimeDir)
-        com.kingzcheung.xime.settings.DoublePinyinSchemes.install(context, rimeDir)
+        // CyIME Lite 仅保留 26 键全拼，跳过实验布局与多套双拼方案生成以缩短初始化 I/O
         check(installing.delete()) { "Cannot finish bundled asset installation" }
         // 内置排列和自建布局是中文26键方案的副本：26 键方案随版本更新后，按当前方案重新生成，不停在旧快照。
         com.kingzcheung.xime.settings.CustomKeyboardLayouts.followBaseSchema(context)
@@ -511,6 +520,7 @@ object RimeConfigHelper {
             if (usable) {
                 storeDeploymentHash(context)
                 SettingsPreferences.setDeploymentDone(context, true)
+                engine.reclaimNativeMemory()
                 return true
             }
             SettingsPreferences.setDeploymentDone(context, false)

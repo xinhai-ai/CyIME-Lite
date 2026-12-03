@@ -14,6 +14,13 @@ set(CMAKE_JOB_POOL_LINK cyime_link)
 # 导致产物不一致。此处统一去掉 -g，使 native 产物与源码路径无关。
 string(REPLACE "-g" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
 string(REPLACE "-g" "" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+# CyIME Lite: Release/RelWithDebInfo 启用 -O3 与 ThinLTO，提升词库编译与查词/造句热路径性能并裁剪死代码
+string(REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -flto=thin -ffunction-sections -fdata-sections")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -flto=thin -ffunction-sections -fdata-sections")
+endif()
 
 # __FILE__/__BASE_FILE__ 宏会把源码绝对路径嵌入产物（异常消息、日志等），
 # 各构建环境绝对路径不同（/Users/...、/home/runner/...、/home/vagrant/...），
