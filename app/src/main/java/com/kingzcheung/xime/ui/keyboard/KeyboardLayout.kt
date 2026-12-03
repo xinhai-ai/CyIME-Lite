@@ -783,7 +783,7 @@ fun KeyboardLayout(
                                 shadowElevation = shadowElevation,
                                 shadowShapeRadius = shadowShapeRadius,
                                 composingSplit = shiftComposingSplit,
-                                composingSplitLabel = if (shiftSplit) "分词" else SYLLABLE_SEPARATOR,
+                                composingSplitLabel = if (shiftSplit) "'词" else SYLLABLE_SEPARATOR,
                                 splitRedundant = if (shiftSplit && candidateState != null) {
                                     { candidateState.value.inputText.endsWith(SYLLABLE_SEPARATOR) }
                                 } else null,
@@ -1711,7 +1711,7 @@ internal fun ShiftCapsKeyButton(
     /** Shift 键分词（默认关）：返回 true 时点按是分词 '，键面写 [composingSplitLabel]；null 为普通 Shift。 */
     composingSplit: (() -> Boolean)? = null,
     /** 中文打拼音时写「分词」；英文等打单词时写 '（打的就是撇号）。 */
-    composingSplitLabel: String = "分词",
+    composingSplitLabel: String = "'词",
     /** 返回 true 时点「分词」不再送 '（拼音末尾已经是分词符，#464）。 */
     splitRedundant: (() -> Boolean)? = null,
     /**
