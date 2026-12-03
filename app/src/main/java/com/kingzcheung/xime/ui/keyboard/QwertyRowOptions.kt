@@ -54,7 +54,8 @@ internal fun spacePunctuationKeys(comma: Boolean, period: Boolean, fullWidth: Bo
     val commaText = if (wide) fullComma else ","
     val periodText = if (wide) "。" else "."
     if (comma != period) {
-        return if (comma) Pair(SpacePunctuationKey(commaText, periodText), null)
+        // 点击输入句号，上滑输入逗号
+        return if (comma) Pair(SpacePunctuationKey(periodText, commaText), null)
         else Pair(null, SpacePunctuationKey(periodText, commaText))
     }
     if (!comma) return Pair(null, null)

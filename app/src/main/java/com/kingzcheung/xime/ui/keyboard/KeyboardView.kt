@@ -2919,10 +2919,13 @@ private fun DeployLoadingOverlay(
 ) {
     val deployNoticeVisibleState = remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(DEPLOY_NOTICE_DELAY_MS)
+        // 切换输入法时的短暂热加载（< 600ms）不再弹出全屏遮罩，消除闪烁与卡顿感；
+        // 仅在首次编译词库或真正超时/失败时才显示加载提示。
+        kotlinx.coroutines.delay(600L)
         deployNoticeVisibleState.value = true
     }
     val isError = deploymentMessage.contains("超时") || deploymentMessage.contains("失败")
+    if (!deployNoticeVisibleState.value && !isError) return
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2932,7 +2935,7 @@ private fun DeployLoadingOverlay(
             .clickable {},
         contentAlignment = Alignment.Center
     ) {
-        if (deployNoticeVisibleState.value || isError) Column(
+        Column(
             modifier = Modifier.padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

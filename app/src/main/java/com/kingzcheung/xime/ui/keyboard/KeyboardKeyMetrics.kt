@@ -9,8 +9,8 @@ import kotlin.math.roundToInt
 
 /** 所有键盘共用键帽内容尺度：跟随实际键帽，不能用屏幕尺寸放大悬浮键盘。 */
 internal object KeyboardKeyMetrics {
-    val FunctionIconSize = 20.dp
-    val LabelSize = 18.sp
+    val FunctionIconSize = 19.dp
+    val LabelSize = 16.5.sp
 
     fun longPressMenuWidthPx(keyWidth: Float, cells: Int, keyboardWidth: Float, margin: Float): Float =
         (cells.coerceAtLeast(1) * keyWidth.coerceAtLeast(1f))

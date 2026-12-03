@@ -86,50 +86,55 @@ class InlineSuggestionManager(private val context: Context) {
     @RequiresApi(Build.VERSION_CODES.R)
     fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
         return try {
-            val textColor = candidateTextColorArgb
-            val altTextColor = labelTextColorArgb
+            // 浅色/深色模式下均使用高对比度不透明实底卡片与清晰文字，
+            // 不再对背景图标做 setTint(textColor)（此前会导致浅色发虚、深色背景与白字融为一体看不见）。
+            val titleColor = if (isDarkTheme) Color.parseColor("#FFF2F2F2") else Color.parseColor("#FF191919")
+            val subtitleColor = if (isDarkTheme) Color.parseColor("#FFB2B6BE") else Color.parseColor("#FF666A73")
             val chipDrawable = if (isDarkTheme) {
                 R.drawable.bg_inline_suggestion_dark
             } else {
                 R.drawable.bg_inline_suggestion_light
             }
-            val chipBg = Icon.createWithResource(context, chipDrawable).apply {
-                setTint(textColor)
-            }
+            val chipBg = Icon.createWithResource(context, chipDrawable)
+            val singleIconBg = Icon.createWithResource(context, chipDrawable)
             val density = context.resources.displayMetrics.density
+            val padH = (12 * density).toInt()
+            val padV = (4 * density).toInt()
+            val iconMargin = (6 * density).toInt()
             val style = InlineSuggestionUi.newStyleBuilder()
                 .setSingleIconChipStyle(
                     ViewStyle.Builder()
-                        .setBackgroundColor(Color.TRANSPARENT)
-                        .setPadding(0, 0, 0, 0)
+                        .setBackground(singleIconBg)
+                        .setPadding((8 * density).toInt(), padV, (8 * density).toInt(), padV)
                         .build()
                 )
                 .setChipStyle(
                     ViewStyle.Builder()
                         .setBackground(chipBg)
-                        .setPadding((10 * density).toInt(), 0, (10 * density).toInt(), 0)
+                        .setPadding(padH, padV, padH, padV)
                         .build()
                 )
                 .setTitleStyle(
                     TextViewStyle.Builder()
-                        .setTextColor(textColor)
-                        .setTextSize(15f)
+                        .setTextColor(titleColor)
+                        .setTextSize(14f)
                         .build()
                 )
                 .setSubtitleStyle(
                     TextViewStyle.Builder()
-                        .setTextColor(altTextColor)
-                        .setTextSize(12f)
+                        .setTextColor(subtitleColor)
+                        .setTextSize(11.5f)
                         .build()
                 )
                 .setStartIconStyle(
                     ImageViewStyle.Builder()
-                        .setTintList(ColorStateList.valueOf(altTextColor))
+                        .setLayoutMargin(0, 0, iconMargin, 0)
                         .build()
                 )
                 .setEndIconStyle(
                     ImageViewStyle.Builder()
-                        .setTintList(ColorStateList.valueOf(altTextColor))
+                        .setLayoutMargin(iconMargin, 0, 0, 0)
+                        .setTintList(ColorStateList.valueOf(subtitleColor))
                         .build()
                 )
                 .build()

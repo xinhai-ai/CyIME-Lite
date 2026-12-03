@@ -484,10 +484,14 @@ fun KeyboardLayout(
         LocalShiftSlideTargets provides shiftSlideTargets,
         LocalLongPressMenuKeyboard provides longPressMenuKeyboard,
         LocalKeyCornerRadius provides kbKey.cornerRadius.dp,
-        LocalEnterKeyColors provides KeyboardKeyColors(
-            KeyboardThemes.getEnterKeyColor(uiState.themeId, uiState.isDarkTheme),
-            if (uiState.themeId == com.kingzcheung.xime.ui.theme.WeTypeTheme.ID) Color.White else specialKeyTextColor,
-        ),
+        LocalEnterKeyColors provides run {
+            val isGoAction = enterKeyText == "前往"
+            if (isGoAction && uiState.themeId == com.kingzcheung.xime.ui.theme.WeTypeTheme.ID) {
+                KeyboardKeyColors(KeyboardThemes.getEnterKeyColor(uiState.themeId, uiState.isDarkTheme), Color.White)
+            } else {
+                KeyboardKeyColors(specialKeyBackgroundColor, specialKeyTextColor)
+            }
+        },
         LocalFunctionKeyColors provides KeyboardKeyColors(specialKeyBackgroundColor, specialKeyTextColor),
         LocalKeyVisualPadding provides PaddingValues(
             horizontal = kbKey.spacingFor("qwerty").first?.dp ?: 2.dp,
