@@ -88,6 +88,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.findViewTreeSavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.layout
@@ -1770,9 +1776,7 @@ private fun PreeditPreview(text: String, visuals: CandidateBarVisuals, onEdit: (
         }
         open(letters)
     } }
-    Popup(popupPositionProvider = positionProvider,
-        properties = PopupProperties(focusable = false, dismissOnBackPress = false,
-            dismissOnClickOutside = false, clippingEnabled = true)) {
+    StaticImePopup(popupPositionProvider = positionProvider, clippingEnabled = true) {
         PreeditLabel(text, visuals, edit.takeUnless { hidden }, Modifier.widthIn(max = screenWidth - 16.dp)
             .heightIn(min = 44.dp).padding(vertical = 6.dp).then(if (hidden) HiddenPreeditBubble else Modifier),
             solidBackground = bubbleColor, maxLines = PREEDIT_BUBBLE_MAX_LINES)
@@ -1848,9 +1852,7 @@ private fun PreeditTab(text: androidx.compose.ui.text.AnnotatedString, textColor
         // 点在哪个字母后面，打开后光标就在哪（纠错读音对不上打的字母，光标照旧）。
         open(if (corrected) null else tap.lettersBefore(slop))
     } }
-    Popup(popupPositionProvider = positionProvider,
-        properties = PopupProperties(focusable = false, dismissOnBackPress = false,
-            dismissOnClickOutside = false, clippingEnabled = true)) {
+    StaticImePopup(popupPositionProvider = positionProvider, clippingEnabled = true) {
         val placed = tabBounds.value
         val popupDensity = LocalDensity.current
         val stripWidth = with(popupDensity) { stripWidthPx.toDp() }
@@ -1968,6 +1970,132 @@ internal fun preeditTabColor(fallbackSurface: Color): Color {
 }
 
 /**
+ * 零空转 IME 悬浮气泡窗口：替代 Jetpack Compose 自带 `Popup`。
+ * Compose 原生 `Popup` 会启动一个 `while (isActive) { withInfiniteAnimationFrameNanos {}; pollForLocationOnScreenChange() }`
+ * 无限协程，在 120Hz 屏幕上每秒唤醒主线程 120 次（造成候选静置时 5%~10% 的持续 CPU 占用）。
+ * 本实现仅在锚点位置或气泡尺寸变化时更新 `WindowManager` 布局，静置时 0 帧、0 唤醒、0% CPU。
+ */
+@Composable
+private fun StaticImePopup(
+    popupPositionProvider: PopupPositionProvider,
+    clippingEnabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val hostView = LocalView.current
+    val context = LocalContext.current
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val parentComposition = androidx.compose.runtime.rememberCompositionContext()
+    val contentState = remember { mutableStateOf(content) }
+    val providerState = remember { mutableStateOf(popupPositionProvider) }
+    val layoutDirState = remember { mutableStateOf(layoutDirection) }
+    SideEffect {
+        contentState.value = content
+        providerState.value = popupPositionProvider
+        layoutDirState.value = layoutDirection
+    }
+
+    val windowManager = remember(context) {
+        context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+    }
+    val params = remember(clippingEnabled) {
+        android.view.WindowManager.LayoutParams().apply {
+            width = android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            height = android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            type = android.view.WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL
+            format = android.graphics.PixelFormat.TRANSLUCENT
+            gravity = android.view.Gravity.START or android.view.Gravity.TOP
+            flags = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                (if (!clippingEnabled) android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS else 0)
+            windowAnimations = 0
+        }
+    }
+
+    val holder = remember(hostView, windowManager, params) {
+        object {
+            var anchorBounds: IntRect? = null
+            var popupSize: IntSize? = null
+            var lastOffset: IntOffset? = null
+            var attached: Boolean = false
+            val rootLoc = IntArray(2)
+            val displayFrame = android.graphics.Rect()
+            val popupView = androidx.compose.ui.platform.ComposeView(context).apply {
+                alpha = 0f
+                setParentCompositionContext(parentComposition)
+                hostView.findViewTreeLifecycleOwner()?.let { setViewTreeLifecycleOwner(it) }
+                hostView.findViewTreeSavedStateRegistryOwner()?.let { setViewTreeSavedStateRegistryOwner(it) }
+                hostView.findViewTreeViewModelStoreOwner()?.let { setViewTreeViewModelStoreOwner(it) }
+            }
+
+            fun updatePosition() {
+                val anchor = anchorBounds ?: return
+                val size = popupSize ?: return
+                if (!attached || size.width <= 0 || size.height <= 0) return
+                hostView.rootView.getWindowVisibleDisplayFrame(displayFrame)
+                val winSize = IntSize(
+                    displayFrame.right.coerceAtLeast(hostView.resources.displayMetrics.widthPixels),
+                    displayFrame.bottom.coerceAtLeast(hostView.resources.displayMetrics.heightPixels),
+                )
+                val offset = providerState.value.calculatePosition(anchor, winSize, layoutDirState.value, size)
+                if (offset != lastOffset || popupView.alpha == 0f) {
+                    lastOffset = offset
+                    params.x = offset.x
+                    params.y = offset.y
+                    if (popupView.alpha == 0f) popupView.alpha = 1f
+                    runCatching { windowManager.updateViewLayout(popupView, params) }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(holder) {
+        holder.popupView.setContent {
+            Box(Modifier.onSizeChanged { newSize ->
+                if (holder.popupSize != newSize) {
+                    holder.popupSize = newSize
+                    holder.updatePosition()
+                }
+            }) {
+                contentState.value()
+            }
+        }
+        val token = hostView.applicationWindowToken ?: hostView.windowToken
+        if (token != null) {
+            params.token = token
+            runCatching {
+                windowManager.addView(holder.popupView, params)
+                holder.attached = true
+                holder.updatePosition()
+            }
+        }
+        onDispose {
+            holder.popupView.disposeComposition()
+            if (holder.attached) {
+                holder.attached = false
+                runCatching { windowManager.removeViewImmediate(holder.popupView) }
+            }
+        }
+    }
+
+    androidx.compose.ui.layout.Layout(
+        modifier = Modifier.onGloballyPositioned { coords ->
+            val parent = coords.parentLayoutCoordinates ?: return@onGloballyPositioned
+            val pos = parent.positionInWindow()
+            hostView.rootView.getLocationOnScreen(holder.rootLoc)
+            val left = holder.rootLoc[0] + pos.x.roundToInt()
+            val top = holder.rootLoc[1] + pos.y.roundToInt()
+            val newAnchor = IntRect(left, top, left + parent.size.width, top + parent.size.height)
+            if (holder.anchorBounds != newAnchor) {
+                holder.anchorBounds = newAnchor
+                holder.updatePosition()
+            }
+        },
+        content = {},
+    ) { _, _ -> layout(0, 0) {} }
+}
+
+/**
  * 拼音气泡是单独的 Popup 小窗口。窗口一拆，系统会拿它最后一帧放退出动画：先往下沉一小段，约半秒才没
  * （用户 11-06 转来的反馈）。编码清空时先把气泡画成全透明，等这几帧画面真正送上屏再拆窗口，
  * 退出动画播的就是空白，看上去当场消失。重新打字时窗口还在就直接接着用。位置、底色、不透明度都不变。
@@ -2074,9 +2202,7 @@ private fun RotatedPreeditPreview(text: String, visuals: CandidateBarVisuals, on
             }
         }
     }
-    Popup(popupPositionProvider = positionProvider,
-        properties = PopupProperties(focusable = false, dismissOnBackPress = false,
-            dismissOnClickOutside = false, clippingEnabled = false)) {
+    StaticImePopup(popupPositionProvider = positionProvider, clippingEnabled = false) {
         Box(Modifier.layout { measurable, _ ->
             val placeable = measurable.measure(androidx.compose.ui.unit.Constraints())
             labelSize[0] = placeable.width
