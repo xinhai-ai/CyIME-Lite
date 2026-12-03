@@ -1834,6 +1834,25 @@ object SettingsPreferences {
     fun setClipboardSyncKeepPulling(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_CLIPBOARD_SYNC_KEEP_PULLING, enabled).apply()
     }
+
+    /** 雾凇扩展词库（cn_dicts/ext.dict.yaml），默认启用 */
+    const val KEY_DICT_EXT_ENABLED = "dict_ext_enabled"
+    /** 腾讯词向量大词库（cn_dicts/tencent.dict.yaml），默认启用 */
+    const val KEY_DICT_TENCENT_ENABLED = "dict_tencent_enabled"
+
+    fun isExtDictEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_DICT_EXT_ENABLED, true)
+
+    fun setExtDictEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_DICT_EXT_ENABLED, enabled).apply()
+    }
+
+    fun isTencentDictEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_DICT_TENCENT_ENABLED, true)
+
+    fun setTencentDictEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_DICT_TENCENT_ENABLED, enabled).apply()
+    }
 }
 
 /**

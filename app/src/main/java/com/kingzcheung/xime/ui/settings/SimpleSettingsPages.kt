@@ -38,7 +38,19 @@ import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.BuildConfig
 import com.kingzcheung.xime.clipboard.ClipboardManager
 import com.kingzcheung.xime.service.HeapReclaim
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import com.kingzcheung.xime.rime.RimeConfigHelper
+import com.kingzcheung.xime.settings.CellDictionaryCatalog
+import com.kingzcheung.xime.settings.CellDictionaryManager
+import com.kingzcheung.xime.settings.CellDictionaryState
 import com.kingzcheung.xime.settings.SettingsPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.kingzcheung.xime.ui.theme.KeyboardThemes
 import kotlin.math.roundToInt
 
@@ -418,6 +430,175 @@ fun SimpleAboutScreen(onBack: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SimpleDictionarySettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var extEnabled by remember { mutableStateOf(SettingsPreferences.isExtDictEnabled(context)) }
+    var tencentEnabled by remember { mutableStateOf(SettingsPreferences.isTencentDictEnabled(context)) }
+    var appliedExt by remember { mutableStateOf(extEnabled) }
+    var appliedTencent by remember { mutableStateOf(tencentEnabled) }
+    var cellState by remember { mutableStateOf(CellDictionaryState()) }
+    var loadingList by remember { mutableStateOf(true) }
+    var applying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val (loaded, fileExt, fileTencent) = withContext(Dispatchers.IO) {
+            runCatching { CellDictionaryManager.syncBuiltins(context) }
+            val state = CellDictionaryManager.store(context).read()
+            val dictFile = java.io.File(context.filesDir, "rime/rime_ice.dict.yaml")
+            val lines = if (dictFile.isFile) runCatching { dictFile.readLines() }.getOrDefault(emptyList()) else emptyList()
+            val curExt = if (lines.isEmpty()) extEnabled else lines.any { it.trimStart().startsWith("- cn_dicts/ext") }
+            val curTencent = if (lines.isEmpty()) tencentEnabled else lines.any { it.trimStart().startsWith("- cn_dicts/tencent") }
+            Triple(state, curExt, curTencent)
+        }
+        cellState = loaded
+        appliedExt = fileExt
+        appliedTencent = fileTencent
+        loadingList = false
+    }
+
+    val baseDirty = extEnabled != appliedExt || tencentEnabled != appliedTencent
+    val hasPending = baseDirty || cellState.pending
+    val builtinIds = remember { CellDictionaryCatalog.builtins.map { it.id }.toSet() }
+    val groupedCells = remember(cellState.installed) {
+        cellState.installed
+            .filter { it.id in builtinIds }
+            .groupBy { it.category }
+            .entries
+            .toList()
+    }
+
+    SimplePageScaffold(title = "词库管理", onBack = onBack) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                SettingsSection(title = "生效控制") {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (applying) "正在重新编译 Rime 词库，请稍候…"
+                            else if (hasPending) "词库开关已修改，点击下方按钮重新编译后生效。"
+                            else "调整下方开关后点击「应用更改」即可动态启用或关闭词库（基础 8105 字表与 base 词库始终保留）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = {
+                                if (applying) return@Button
+                                applying = true
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            RimeConfigHelper.applyCellDictionaries(context)
+                                        }
+                                    }
+                                    applying = false
+                                    result.onSuccess {
+                                        appliedExt = extEnabled
+                                        appliedTencent = tencentEnabled
+                                        cellState = withContext(Dispatchers.IO) {
+                                            CellDictionaryManager.store(context).read()
+                                        }
+                                        Toast.makeText(context, "词库已重新编译并生效", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "词库应用失败：${err.message ?: err.javaClass.simpleName}",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            },
+                            enabled = hasPending && !applying,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (applying) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("正在编译词库…")
+                            } else {
+                                Text(if (hasPending) "应用词库更改并重新编译" else "当前词库已是最新状态")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsSection(title = "核心扩展词库（默认开启）") {
+                    SimpleSwitchRow(
+                        title = "雾凇扩展词库 (ext)",
+                        subtitle = "11.3 MB · 大量长词、成语、地名、人名",
+                        checked = extEnabled,
+                        onCheckedChange = { checked ->
+                            extEnabled = checked
+                            SettingsPreferences.setExtDictEnabled(context, checked)
+                        },
+                    )
+                    SettingsRowDivider()
+                    SimpleSwitchRow(
+                        title = "腾讯词向量大词库 (tencent)",
+                        subtitle = "12.9 MB · 覆盖面最广的现代、网络与专业词（关闭可显著降低内存占用）",
+                        checked = tencentEnabled,
+                        onCheckedChange = { checked ->
+                            tencentEnabled = checked
+                            SettingsPreferences.setTencentDictEnabled(context, checked)
+                        },
+                    )
+                }
+            }
+
+            if (loadingList) {
+                item {
+                    SettingsSection(title = "内置专业 / 兴趣细胞词库") {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("正在加载内置细胞词库列表…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            } else {
+                groupedCells.forEach { (category, dicts) ->
+                    item(key = "cell-cat-$category") {
+                        SettingsSection(title = "细胞词库 · $category") {
+                            dicts.forEachIndexed { idx, dict ->
+                                val isSelected = dict.id in cellState.selected
+                                SimpleSwitchRow(
+                                    title = dict.name,
+                                    subtitle = "内置离线词库 · ${dict.count} 词",
+                                    checked = isSelected,
+                                    onCheckedChange = { checked ->
+                                        scope.launch {
+                                            val next = withContext(Dispatchers.IO) {
+                                                CellDictionaryManager.store(context).select(dict.id, checked)
+                                                CellDictionaryManager.store(context).read()
+                                            }
+                                            cellState = next
+                                        }
+                                    },
+                                )
+                                if (idx < dicts.lastIndex) SettingsRowDivider()
+                            }
+                        }
                     }
                 }
             }

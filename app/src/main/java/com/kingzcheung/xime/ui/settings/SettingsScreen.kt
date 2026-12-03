@@ -22,6 +22,7 @@ fun SettingsScreen(
         SettingsRoutes.Theme,
         SettingsRoutes.KeyEffect,
         SettingsRoutes.Typing,
+        SettingsRoutes.Dictionary,
         SettingsRoutes.ClipboardPanel,
         SettingsRoutes.PowerMemory,
         SettingsRoutes.About,
@@ -62,6 +63,7 @@ fun SettingsScreen(
                 onNavigateToTheme = { navController.navigate(SettingsRoutes.Theme) },
                 onNavigateToKeyEffect = { navController.navigate(SettingsRoutes.KeyEffect) },
                 onNavigateToTyping = { navController.navigate(SettingsRoutes.Typing) },
+                onNavigateToDictionary = { navController.navigate(SettingsRoutes.Dictionary) },
                 onNavigateToClipboard = { navController.navigate(SettingsRoutes.ClipboardPanel) },
                 onNavigateToPowerMemory = { navController.navigate(SettingsRoutes.PowerMemory) },
                 onNavigateToAbout = { navController.navigate(SettingsRoutes.About) },
@@ -78,6 +80,9 @@ fun SettingsScreen(
         }
         composable(SettingsRoutes.Typing) {
             SimpleTypingSettingsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(SettingsRoutes.Dictionary) {
+            SimpleDictionarySettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(SettingsRoutes.ClipboardPanel) {
             SimpleClipboardSettingsScreen(onBack = { navController.popBackStack() })

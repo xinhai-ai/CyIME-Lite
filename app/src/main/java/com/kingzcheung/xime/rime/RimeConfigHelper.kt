@@ -299,6 +299,36 @@ object RimeConfigHelper {
         recordProblem(context, "部署失败：${error.message ?: error.javaClass.simpleName}" + storageHint(context), usable = false)
     }
 
+    /**
+     * 按设置页开关动态启用/禁用雾凇扩展词库（cn_dicts/ext）与腾讯大词库（cn_dicts/tencent）。
+     * 若内容变化则删除旧的 rime_ice.table.bin 等产物，确保 librime 立即重编。
+     */
+    private fun applyBaseDictToggles(context: Context, rimeDir: File): Boolean {
+        val dictFile = File(rimeDir, "rime_ice.dict.yaml")
+        if (!dictFile.isFile) return false
+        val extOn = SettingsPreferences.isExtDictEnabled(context)
+        val tencentOn = SettingsPreferences.isTencentDictEnabled(context)
+        val original = dictFile.readText(Charsets.UTF_8)
+        val updated = original.lines().joinToString("\n") { line ->
+            when {
+                line.trimStart().matches(Regex("^#?\\s*-\\s+cn_dicts/ext\\b.*")) ->
+                    if (extOn) "  - cn_dicts/ext      # 扩展词库"
+                    else "  # - cn_dicts/ext    # 扩展词库（已关闭）"
+                line.trimStart().matches(Regex("^#?\\s*-\\s+cn_dicts/tencent\\b.*")) ->
+                    if (tencentOn) "  - cn_dicts/tencent  # 腾讯词向量（大词库，部署时间较长）"
+                    else "  # - cn_dicts/tencent # 腾讯词向量（已关闭）"
+                else -> line
+            }
+        }
+        if (updated == original) return false
+        dictFile.writeText(updated, Charsets.UTF_8)
+        val buildDir = File(rimeDir, "build")
+        listOf("rime_ice.table.bin", "rime_ice.reverse.bin", "rime_ice.prism.bin").forEach {
+            File(buildDir, it).delete()
+        }
+        return true
+    }
+
     /** Apply the selected supplemental dictionaries through the same serialized deployment path. */
     suspend fun applyCellDictionaries(context: Context): Boolean = preparationMutex.withLock {
         val manager = com.kingzcheung.xime.settings.CellDictionaryManager
@@ -306,6 +336,7 @@ object RimeConfigHelper {
         val selected = store.read()
         preparedInProcess = false
         val (user, shared) = initializeRimeDataAsync(context, restoreCellDictionaries = false)
+        applyBaseDictToggles(context, File(user))
         val engine = RimeEngine.getInstance()
         engine.initialize(user, shared)
         synchronized(deploymentLock) {
@@ -353,6 +384,7 @@ object RimeConfigHelper {
         ) { context.assets.open(it) }
         // 进共享日志：升级后第一次弹键盘慢时，看内置资源核对、替换用了多久。
         if (bundledChanged) FileLogger.w(TAG, "Bundled assets updated in ${android.os.SystemClock.elapsedRealtime() - bundledStartedAt}ms")
+        applyBaseDictToggles(context, rimeDir)
         com.kingzcheung.xime.settings.ChineseSchemas.installOptionalLayoutSchemas(context, rimeDir)
         com.kingzcheung.xime.settings.DoublePinyinSchemes.install(context, rimeDir)
         check(installing.delete()) { "Cannot finish bundled asset installation" }

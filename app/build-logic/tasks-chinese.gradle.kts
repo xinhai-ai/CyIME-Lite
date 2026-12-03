@@ -982,7 +982,10 @@ val prepareChineseDictionaries by tasks.registering {
                 append("    - xform/^~//\n")
             })
         }
-        val fullPinyinSchema = baseSchema.replace("  dependencies:\n", "  dependencies:\n    - $omissionId\n    - cyime_letter_swap\n    - cyime_cn_en\n") +
+        val fullPinyinSchema = baseSchema
+            .replace("  prefix: \"uU\"", "  prefix: \"u\"")
+            .replace("    radical_lookup: \"^uU[a-z]+\$\"", "    radical_lookup: \"^u[a-z]+\$\"")
+            .replace("  dependencies:\n", "  dependencies:\n    - $omissionId\n    - cyime_letter_swap\n    - cyime_cn_en\n") +
             // full_pinyin/offer_homophone_tails: a whole sentence that ends in a single character also offers the
             // same sentence with the other common characters of that last syllable (见了你吗 / 见了你妈), up to three
             // sentences; data/cyime_tail.cyt (public chat, subtitles, wiki). The first choice is never changed.

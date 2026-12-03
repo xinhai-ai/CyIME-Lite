@@ -18,6 +18,7 @@ import androidx.compose.material.icons.twotone.BatterySaver
 import androidx.compose.material.icons.twotone.ContentPaste
 import androidx.compose.material.icons.twotone.Info
 import androidx.compose.material.icons.twotone.Keyboard
+import androidx.compose.material.icons.twotone.MenuBook
 import androidx.compose.material.icons.twotone.Palette
 import androidx.compose.material.icons.twotone.Vibration
 import androidx.compose.material3.Button
@@ -49,6 +50,7 @@ fun SettingsMainContent(
     onNavigateToTheme: () -> Unit,
     onNavigateToKeyEffect: () -> Unit,
     onNavigateToTyping: () -> Unit,
+    onNavigateToDictionary: () -> Unit,
     onNavigateToClipboard: () -> Unit,
     onNavigateToPowerMemory: () -> Unit,
     onNavigateToAbout: () -> Unit,
@@ -155,6 +157,13 @@ fun SettingsMainContent(
                         subtitle = "词组联想与空格上屏习惯",
                         icon = Icons.TwoTone.Keyboard,
                         onClick = onNavigateToTyping,
+                    )
+                    SettingsRowDivider()
+                    SettingsItem(
+                        title = "词库管理",
+                        subtitle = "动态开关扩展词库、腾讯大词库与细胞词库",
+                        icon = Icons.TwoTone.MenuBook,
+                        onClick = onNavigateToDictionary,
                     )
                     SettingsRowDivider()
                     SettingsItem(
