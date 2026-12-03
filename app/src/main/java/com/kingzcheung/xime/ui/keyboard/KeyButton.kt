@@ -8,7 +8,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -214,7 +213,7 @@ fun KeyButton(
         )
     }
     
-        BoxWithConstraints(
+        Box(
             modifier = modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
@@ -236,6 +235,7 @@ fun KeyButton(
                     androidx.compose.ui.platform.LocalViewConfiguration.current.longPressTimeoutMillis)),
         contentAlignment = Alignment.Center
     ) {
+        val (maxWidth, maxHeight) = resolvedKeyCapSize()
         val contentScale = keyContentScale(maxWidth.value, maxHeight.value)
         val hintScale = adaptiveHintScale(contentScale)
         val hintSize = 10f * hintScale
@@ -693,7 +693,7 @@ fun SwipeableKeyButton(
     val keyLabelFontFamily = AppFonts.keyLabelFontFamily
     val keyFontFamily = AppFonts.keyFontFamily
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth()
@@ -737,6 +737,7 @@ fun SwipeableKeyButton(
             .then(if (hexagonal) Modifier.honeycombLabelArea() else Modifier),
         contentAlignment = if (layoutMode == ButtonLayout.COMPACT) Alignment.TopStart else Alignment.Center
     ) {
+        val (maxWidth, maxHeight) = resolvedKeyCapSize()
         val contentScale = keyContentScale(maxWidth.value, maxHeight.value)
         val defaultFontSize = KeyboardKeyMetrics.LabelSize.value
         val labelSize = keyLabelSizeSp(text,
@@ -1068,7 +1069,7 @@ fun IconKeyButton(
         )
     }
     
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth()
@@ -1105,6 +1106,7 @@ fun IconKeyButton(
                 gapLightTrigger = gapLightTrigger),
         contentAlignment = Alignment.Center
     ) {
+        val (maxWidth, maxHeight) = resolvedKeyCapSize()
         Icon(
             painter = icon,
             contentDescription = contentDescription,
@@ -1231,7 +1233,7 @@ fun SwipeableIconKeyButton(
         com.kingzcheung.xime.ui.theme.LocalKeyboardPalette.current?.accent ?: androidx.compose.material3.MaterialTheme.colorScheme.primary,
         feedback, flickPreview?.progress ?: 0f, frostedGlass.enabled)
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .fillMaxWidth()
@@ -1275,6 +1277,7 @@ fun SwipeableIconKeyButton(
             .then(if (honeycombEdge != null) Modifier.honeycombLabelArea(half = true) else Modifier),
         contentAlignment = Alignment.Center
     ) {
+        val (maxWidth, maxHeight) = resolvedKeyCapSize()
         val contentScale = keyContentScale(maxWidth.value, maxHeight.value)
         val hintSize = 10f * adaptiveHintScale(contentScale)
         val renderedIconSize = keyIconSizeDp(maxWidth.value, maxHeight.value, iconSize.value).dp
@@ -1315,4 +1318,12 @@ fun SwipeableIconKeyButton(
             KeyFlickLabel(it, feedbackColors.foreground, maxWidth.value, maxHeight.value, hintSize, labelSize)
         }
     }
+}
+
+@Composable
+private fun resolvedKeyCapSize(): Pair<Dp, Dp> {
+    val m = LocalKeyboardKeyVisualMetrics.current
+    val w = if (m.cellWidthDp > 0f) (m.cellWidthDp - (m.insetX ?: 2f) * 2f).coerceAtLeast(18f) else 34f
+    val h = if (m.cellHeightDp > 0f) (m.cellHeightDp - (m.insetY ?: 2f) * 2f).coerceAtLeast(24f) else 46f
+    return w.dp to h.dp
 }

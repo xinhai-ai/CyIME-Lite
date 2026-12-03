@@ -40,6 +40,8 @@ internal object HeapReclaim {
         if (lastRunAt != Long.MIN_VALUE && now - lastRunAt < 30_000L) return
         lastRunAt = now
         thread(name = "$TAG-trim", isDaemon = true) {
+            runCatching { com.kingzcheung.xime.association.AssociationManager.flushLearning() }
+            runCatching { com.kingzcheung.xime.association.AssociationManager.release() }
             Runtime.getRuntime().gc()
         }
     }
@@ -61,8 +63,10 @@ internal object HeapReclaim {
         lastRunAt = now
         thread(name = TAG, isDaemon = true) {
             val before = residentMb()
+            // 键盘收起闲置后释放可按需重建的词组联想大内存词表（下次打字自动后台重建）
+            runCatching { com.kingzcheung.xime.association.AssociationManager.flushLearning() }
+            runCatching { com.kingzcheung.xime.association.AssociationManager.release() }
             Runtime.getRuntime().gc()
-            // 警告级：正式包和个人包也写进日志，才能看出回收跑过、还回去多少。
             FileLogger.w(TAG, "keyboard hidden: rss ${before} -> ${residentMb()} MB")
         }
     }

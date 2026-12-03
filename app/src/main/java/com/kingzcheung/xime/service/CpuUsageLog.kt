@@ -37,13 +37,16 @@ internal object CpuUsageLog {
         val others: Map<String, Pair<Int, Long>>,
     )
 
-    private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "CpuUsageLog").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    private val executor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "CpuUsageLog").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }
     }
     @Volatile private var hiddenSince: Snapshot? = null
     @Volatile private var shownSince: Snapshot? = null
 
     fun onKeyboardHidden(context: Context) {
+        if (!com.kingzcheung.xime.BuildConfig.DEBUG) return
         val app = context.applicationContext
         executor.execute {
             runCatching {
@@ -56,6 +59,7 @@ internal object CpuUsageLog {
     }
 
     fun onKeyboardShown(context: Context) {
+        if (!com.kingzcheung.xime.BuildConfig.DEBUG) return
         val app = context.applicationContext
         executor.execute {
             runCatching {

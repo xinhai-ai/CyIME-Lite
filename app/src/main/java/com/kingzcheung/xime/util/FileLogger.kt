@@ -56,6 +56,7 @@ object FileLogger {
         ACTIVE_NAME.matches(name) && name.startsWith("kime_${fileDateFormat.format(today)}")
     
     fun init(context: Context) {
+        if (!BuildConfig.DEBUG) return
         if (isInitialized) return
         try {
             logsDir = File(context.filesDir, "logs")
@@ -172,6 +173,7 @@ object FileLogger {
     }
     
     fun w(tag: String, message: String, throwable: Throwable? = null) {
+        if (!BuildConfig.DEBUG) return
         Log.w(tag, message, throwable)
         val fullMessage = if (throwable != null) {
             "$message\n${throwable.stackTraceToString()}"
