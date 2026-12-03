@@ -219,7 +219,7 @@ data class KeyboardInputPreferences(
     val symbolInputMode: SymbolInputMode = SymbolInputMode.SWIPE_UP,
     /** 「长按输入」角标的触发时长，见 [normalizeSymbolLongPressSeconds]；只在角标为长按输入（含被 26 键滑行锁成长按）时起作用。 */
     val symbolLongPressSeconds: Float = 0.5f,
-    val reverseSymbolSwipe: Boolean = false,
+    val reverseSymbolSwipe: Boolean = true,
     /** 打字中（有拼音、候选或联想）清空时连同整个输入框一起清，默认关只清拼音（10-31 别人提的需求）。 */
     val clearAllWhileComposing: Boolean = false,
     /** 删除键清空只清光标前（和选中）的字，光标后的留着，默认关（10-31 用户要求）。 */
@@ -258,7 +258,7 @@ data class KeyboardInputPreferences(
     /** 滑行时在输入框实时显示识别结果；滑动中反复识别，多占 CPU，默认关。 */
     val glidePreview: Boolean = false,
     /** 长按弹出字母气泡（26/14 键大小写和带音调字母、九键本键字母）；默认关，免得打断上下拖动输入角标。 */
-    val letterLongPressMenu: Boolean = false,
+    val letterLongPressMenu: Boolean = true,
     /**
      * 上下滑（和「长按输入」的长按）输入角标符号；默认开，和以前一样（用户 11-14：要能真的关掉）。
      * 和「上方/下方角标提示」各管各的：提示只管键上画不画。关掉时直接上屏的角标都不出，
@@ -547,7 +547,7 @@ data class KeyboardInputPreferences(
                 symbolLongPressSeconds = // 旧默认 0.3 秒迁移为 0.5 秒（用户 11-15）；自己调过的时长保留。
                     normalizeSymbolLongPressSeconds(prefs.getFloat("symbol_long_press_seconds_v2",
                         prefs.getFloat("symbol_long_press_seconds", 0.3f).let { if (it == 0.3f) 0.5f else it })),
-                reverseSymbolSwipe = prefs.getBoolean("reverse_symbol_swipe", false),
+                reverseSymbolSwipe = prefs.getBoolean("reverse_symbol_swipe", true),
                 clearAllWhileComposing = prefs.getBoolean(CLEAR_ALL_WHILE_COMPOSING_KEY, false),
                 clearBeforeCursorOnly = prefs.getBoolean(CLEAR_BEFORE_CURSOR_ONLY_KEY, false),
                 swipeDistanceDelete = prefs.getBoolean(SWIPE_DISTANCE_DELETE_KEY, true),
@@ -565,7 +565,7 @@ data class KeyboardInputPreferences(
                 deleteChineseGlideCharacter = prefs.getBoolean(DELETE_CHINESE_GLIDE_CHARACTER_KEY, false),
                 externalGlideEncodings = emptyMap(),
                 glidePreview = prefs.getBoolean(GLIDE_PREVIEW_KEY, false),
-                letterLongPressMenu = prefs.getBoolean("letter_long_press_menu", false),
+                letterLongPressMenu = prefs.getBoolean("letter_long_press_menu", true),
                 cornerSymbolInput = prefs.getBoolean(CORNER_SYMBOL_INPUT_KEY, true),
                 t9FlickLetters = prefs.getBoolean("t9_flick_letters", false),
                 t9GlideTyping = prefs.getBoolean("t9_glide_typing", false),
