@@ -86,7 +86,7 @@
   - **上滑输入上方符号 & 长按滑选该格符号**（`KeyboardInputPreferences.kt`、`KeyboardLayout.kt`，`03d9a1f`）：默认开启 `reverseSymbolSwipe = true` 与 `letterLongPressMenu = true`，竖屏与横屏悬浮键盘均支持长按字母格弹出该格所有可输入符号（上方符号、下方符号及字母变体）滑动选择；
   - **中文模式 Shift 键自动变为 `'词` 分词键**（`shiftSyllableSplit = true`，`a55047c`、`848ce6d`）；
   - **横屏默认启用悬浮键盘**（`SettingsPreferences.isFloatingMode(landscape = true)` 默认 `true`，可在「外观与大小」开关，`a55047c`）；
-  - **单 `u` 部件拆字反查**（`app/build-logic/tasks-chinese.gradle.kts`，`2581390`）：`rime_ice.schema.yaml` 拆字前缀由 `uU` 改为单 `u`（如 `uhuohuohuo` → 焱），适配中文模式下 Shift 变 `'词`；
+  - **单 `u` 部件拆字反查 & `uu` 退出拆字**（`app/build-logic/tasks-chinese.gradle.kts`）：`rime_ice.schema.yaml` 拆字前缀为单 `u`、匹配正则 `^u([a-tv-z][a-z]*)?$`（输入 `u` 进入拆字、`uhuohuo` 查 `炎`/`炏`，输入 `uu` 立即退出拆字），并过滤 `radical_pinyin.dict.yaml` 中 Android 字体无法渲染的 `> U+FFFF`（CJK Ext B–I）生僻字，彻底消除候选栏空白间隙；
   - **逗号与句号上下互换**（`QwertyRowOptions.kt`）：点击输入句号（`。`/`.`），上滑输入逗号（`，`/`,`）；
   - **回车键仅在 `"前往"` 时显示微信绿 + 白字**，正常换行使用默认功能键灰底黑字（`KeyboardLayout.kt`）；
   - **移除待输入栏（候选栏）左侧 `<` 箭头**（`CandidateBar.kt`：`val cancelAtLeft = false`）；

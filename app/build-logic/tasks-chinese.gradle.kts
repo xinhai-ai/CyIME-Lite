@@ -984,7 +984,8 @@ val prepareChineseDictionaries by tasks.registering {
         }
         val fullPinyinSchema = baseSchema
             .replace("  prefix: \"uU\"", "  prefix: \"u\"")
-            .replace("    radical_lookup: \"^uU[a-z]+\$\"", "    radical_lookup: \"^u[a-z]+\$\"")
+            // 单 u 进入拆字，u 后接非 u 字母保持拆字（支持 huo/mu/shui 含 u 部件），输入 uu 自动退出拆字状态
+            .replace("    radical_lookup: \"^uU[a-z]+\$\"", "    radical_lookup: \"^u([a-tv-z][a-z]*)?\$\"")
             .replace("  dependencies:\n", "  dependencies:\n    - $omissionId\n    - cyime_letter_swap\n    - cyime_cn_en\n") +
             // full_pinyin/offer_homophone_tails: a whole sentence that ends in a single character also offers the
             // same sentence with the other common characters of that last syllable (见了你吗 / 见了你妈), up to three
@@ -993,6 +994,19 @@ val prepareChineseDictionaries by tasks.registering {
             "\ncyime_omission_schema: $omissionId\ncyime_edit_schema: cyime_letter_swap\n" +
             "\ncyime_particle_shortcuts:\n  __include: cyime_particle_shortcuts:/common\n  alphabet: abcdefghijklmnopqrstuvwxyz\n  selected_tail: true\n"
         File(root, "rime_ice.schema.yaml").writeText(fullPinyinSchema)
+        // 过滤掉 Android 系统字体无法渲染的 CJK Ext B-I（> U+FFFF）生僻字，避免拆字候选中出现大片空白间隙
+        val radicalDictFile = File(root, "radical_pinyin.dict.yaml")
+        if (radicalDictFile.isFile) {
+            val filteredRadical = radicalDictFile.readLines(Charsets.UTF_8).filter { line ->
+                val tab = line.indexOf('\t')
+                if (tab <= 0 || line.startsWith("#")) true
+                else {
+                    val cp = line.codePointAt(0)
+                    cp <= 0xFFFF
+                }
+            }.joinToString("\n") + "\n"
+            radicalDictFile.writeText(filteredRadical, Charsets.UTF_8)
+        }
         val doublePinyin = File(root, "double_pinyin_flypy.schema.yaml")
         // Manual syllable split ' (Shift/comma split keys): a' o' e' are 啊 哦 额, any other single key + ' is the
         // syllables that key starts (v'vs 这种). Spellings carry the ', so input without it is unchanged; same rules
