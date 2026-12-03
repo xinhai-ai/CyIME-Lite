@@ -370,10 +370,12 @@ fun CandidateBar(
     // 「<」右边那 4dp：开了「候选滑到头回弹展开」、后面是候选行时算拉动区的一部分（11-21 平板上按在空白处拉不动）；
     // 开关关着时和 1.15.101 一样画在拉动区外面。
     val pullLeadingGap = if (swipeExpand && cancelAtLeft && inlineSuggestions.isEmpty()) 4.dp else 0.dp
-    // 手写候选的注释是读音，单字也放得下：「自动」在手写里照样显示，只有「隐藏」才不显示
-    // （用户 10-31：手机竖屏「自动」把手写读音藏掉了，忘了读音的字正要靠它）。
+    // 手写与拆字反查的注释都是读音，单字也放得下：「自动」时在手机竖屏也照样显示读音注释。
+    val isRadicalLookup = state is CandidateBarState.ChineseCandidates &&
+        (state.inputText.startsWith("u'") || state.preeditText.contains("拆字"))
     val commentsAllowed = rememberCandidateCommentsAllowed().let {
-        if (it == CandidateCommentMode.AUTO && page is KeyboardPage.Main && page.type == MainType.HANDWRITING) CandidateCommentMode.SHOW else it
+        if (it == CandidateCommentMode.AUTO && (isRadicalLookup || (page is KeyboardPage.Main && page.type == MainType.HANDWRITING)))
+            CandidateCommentMode.SHOW else it
     }
     // 终端里编码一律显示在候选栏（见 TerminalEditor）。
     // 超过 22sp 的部分由 ScaledCandidateBar 整条放大，这里写 22sp 那一档（见 candidateBarTextSp）。

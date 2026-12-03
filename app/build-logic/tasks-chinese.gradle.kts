@@ -983,11 +983,11 @@ val prepareChineseDictionaries by tasks.registering {
             })
         }
         val fullPinyinSchema = baseSchema
-            .replace("  prefix: \"uU\"", "  prefix: \"u\"")
-            // 单 u 进入拆字，输入 uu 退出拆字；对常见 u 开头中英词（U盘/usb/use/user/url/ui/up/ubuntu 等）放行给 cn_en 与 melt_eng 共存
+            .replace("  prefix: \"uU\"", "  prefix: \"u'\"")
+            // 仅在输入 u 且主动输入分词符 '（u'）时进入拆字模式，与所有 u 开头中英词零冲突
             .replace(
                 "    radical_lookup: \"^uU[a-z]+\$\"",
-                "    radical_lookup: \"^u(?!(?:pan|sb|se[dr]?|sing|sage|seful|sual|rl|i|x|p(?:date|grade|load|s)?|k|s[a]?|tf|dp|ml|v|c|buntu|ber|nix|nit[y]?|nion|nder|ndo|nlock|nknown|nless|ntil|ltra)\$)([a-tv-z][a-z]*)?\$\""
+                "    radical_lookup: \"^u'[a-z]*\$\""
             )
             .replace("  dependencies:\n", "  dependencies:\n    - $omissionId\n    - cyime_letter_swap\n    - cyime_cn_en\n") +
             // full_pinyin/offer_homophone_tails: a whole sentence that ends in a single character also offers the
