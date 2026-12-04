@@ -86,18 +86,35 @@ object CloudCandidateClient {
             .put("op", "warmup")
             .put("mode", settings.mode.id)
             .toString()
-        CloudNetworkStats.recordWarmup()
+        val t0 = SystemClock.elapsedRealtime()
         var succeeded = false
+        var serverMs = 0L
+        var errMsg = ""
         try {
-            postJson(settings, body, connectMs = CONNECT_TIMEOUT_MS, readMs = WARMUP_TIMEOUT_MS)
+            val raw = postJson(settings, body, connectMs = CONNECT_TIMEOUT_MS, readMs = WARMUP_TIMEOUT_MS)
+            val parsed = runCatching { parseResponse(raw, 0L) }.getOrNull()
+            serverMs = parsed?.serverElapsedMs ?: 0L
             consecutiveFailures.set(0L)
             lastWarmupAt.set(SystemClock.uptimeMillis())
             succeeded = true
         } catch (e: Exception) {
             // 预热失败时恢复节流时间戳，下次弹键盘可重试
             lastWarmupAt.compareAndSet(now, prev)
-            Log.d(TAG, "warmup skipped: ${e.message}")
+            errMsg = e.message ?: e.javaClass.simpleName
+            Log.d(TAG, "warmup skipped: $errMsg")
         } finally {
+            val rtt = SystemClock.elapsedRealtime() - t0
+            CloudNetworkStats.recordWarmup(
+                logEntry = CloudCallLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    op = "warmup",
+                    mode = settings.mode.id,
+                    ok = succeeded,
+                    roundTripMs = rtt,
+                    serverElapsedMs = serverMs,
+                    error = errMsg,
+                )
+            )
             gate.complete(succeeded)
             activeWarmup.compareAndSet(gate, null)
         }
@@ -120,17 +137,19 @@ object CloudCandidateClient {
             return CloudInferResponse(ok = false, error = "backoff")
         }
 
+        val trimmedContext = if (settings.sendContext && contextBefore.isNotEmpty()) contextBefore.takeLast(32) else ""
+        val sentLocalCands = localCandidates.take(8)
         val payload = JSONObject().apply {
             put("op", "infer")
             put("mode", settings.mode.id)
             put("pinyin", pinyin)
             put("preedit", preedit)
-            if (settings.sendContext && contextBefore.isNotEmpty()) {
-                put("context", contextBefore.takeLast(32))
+            if (trimmedContext.isNotEmpty()) {
+                put("context", trimmedContext)
             }
-            if (localCandidates.isNotEmpty()) {
+            if (sentLocalCands.isNotEmpty()) {
                 val arr = JSONArray()
-                localCandidates.take(8).forEach { arr.put(it) }
+                sentLocalCands.forEach { arr.put(it) }
                 put("candidates", arr)
             }
             put("beam", beam)
@@ -146,6 +165,22 @@ object CloudCandidateClient {
                 rttMs = rtt,
                 serverElapsedMs = parsed.serverElapsedMs,
                 error = parsed.error,
+                logEntry = CloudCallLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    op = "infer",
+                    mode = settings.mode.id,
+                    pinyin = pinyin,
+                    preedit = preedit,
+                    context = trimmedContext,
+                    localCandidates = sentLocalCands.take(5),
+                    ok = parsed.ok,
+                    best = parsed.best,
+                    generated = parsed.generated.take(3),
+                    reranked = parsed.reranked.take(4),
+                    roundTripMs = rtt,
+                    serverElapsedMs = parsed.serverElapsedMs,
+                    error = parsed.error,
+                ),
             )
             if (parsed.ok) {
                 consecutiveFailures.set(0L)
@@ -158,7 +193,23 @@ object CloudCandidateClient {
         } catch (e: Exception) {
             val rtt = SystemClock.elapsedRealtime() - t0
             val errMsg = e.message ?: e.javaClass.simpleName
-            CloudNetworkStats.recordInfer(ok = false, rttMs = rtt, error = errMsg)
+            CloudNetworkStats.recordInfer(
+                ok = false,
+                rttMs = rtt,
+                error = errMsg,
+                logEntry = CloudCallLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    op = "infer",
+                    mode = settings.mode.id,
+                    pinyin = pinyin,
+                    preedit = preedit,
+                    context = trimmedContext,
+                    localCandidates = sentLocalCands.take(5),
+                    ok = false,
+                    roundTripMs = rtt,
+                    error = errMsg,
+                ),
+            )
             recordFailure()
             CloudInferResponse(
                 ok = false,

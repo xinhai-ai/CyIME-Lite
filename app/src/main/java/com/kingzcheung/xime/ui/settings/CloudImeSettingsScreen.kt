@@ -37,12 +37,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.kingzcheung.xime.cloud.CloudCallLogEntry
 import com.kingzcheung.xime.cloud.CloudCandidateClient
 import com.kingzcheung.xime.cloud.CloudImeConfig
 import com.kingzcheung.xime.cloud.CloudImeSettings
 import com.kingzcheung.xime.cloud.CloudModelMode
 import com.kingzcheung.xime.cloud.CloudNetworkStats
 import com.kingzcheung.xime.cloud.CloudProvider
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -351,6 +355,129 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+
+            item(key = "recent_logs") {
+                SettingsSection(title = "最近 10 次调用记录") {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (stats.recentLogs.isEmpty()) "暂无调用记录" else "最新在前，共 ${stats.recentLogs.size} 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    CloudNetworkStats.clearLogs(context)
+                                    Toast.makeText(context, "已清空调用记录", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = stats.recentLogs.isNotEmpty(),
+                            ) {
+                                Text("清空记录")
+                            }
+                        }
+                        stats.recentLogs.forEach { entry ->
+                            CloudCallLogCard(entry = entry)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudCallLogCard(entry: CloudCallLogEntry) {
+    val timeText = remember(entry.timestampMs) {
+        if (entry.timestampMs <= 0L) "--:--:--"
+        else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(entry.timestampMs))
+    }
+    val modeLabel = when {
+        entry.op == "warmup" -> "预热(${entry.mode.ifBlank { "-" }})"
+        entry.mode == "tongbian" -> "通变"
+        entry.mode == "zhiyi" -> "知意"
+        entry.mode == "both" -> "双模型"
+        else -> entry.mode.ifBlank { entry.op }
+    }
+    val statusText = if (entry.ok) "成功" else "失败"
+    val latencyText = buildString {
+        append("${entry.roundTripMs} ms")
+        if (entry.serverElapsedMs > 0L) append("（云端 ${entry.serverElapsedMs} ms）")
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "$timeText · $modeLabel · $statusText",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (entry.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    text = latencyText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (entry.op == "infer") {
+                val reqLine = buildString {
+                    append("请求：${entry.pinyin}")
+                    if (entry.preedit.isNotBlank() && entry.preedit != entry.pinyin) {
+                        append(" (${entry.preedit})")
+                    }
+                    if (entry.context.isNotBlank()) {
+                        append(" | 前文「${entry.context}」")
+                    }
+                    if (entry.localCandidates.isNotEmpty()) {
+                        append(" | 本地: ${entry.localCandidates.joinToString("/")}")
+                    }
+                }
+                Text(
+                    text = reqLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val respLine = if (entry.ok) {
+                if (entry.op == "warmup") {
+                    "返回：实例预热完成"
+                } else {
+                    buildString {
+                        append("返回：推荐「${entry.best.ifBlank { "无" }}」")
+                        if (entry.generated.isNotEmpty()) {
+                            append(" | 通变: ${entry.generated.joinToString("/")}")
+                        }
+                        if (entry.reranked.isNotEmpty()) {
+                            append(" | 重排: ${entry.reranked.joinToString("/")}")
+                        }
+                    }
+                }
+            } else {
+                "错误：${entry.error.ifBlank { "未知错误" }}"
+            }
+            Text(
+                text = respLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (entry.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            )
         }
     }
 }

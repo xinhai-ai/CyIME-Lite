@@ -295,4 +295,59 @@ class CloudImeClientTest {
         assertEquals(listOf("今天天气真好", "今天天起真好"), merged!!.candidates)
         assertEquals(listOf("☁", ""), merged.candidateComments)
     }
+
+    @Test
+    fun `recent call logs keep newest 10 entries and roundtrip through JSON`() {
+        val acc = CloudStatsAccumulator(maxSamples = 32, maxRecentLogs = 10)
+        for (i in 1..15) {
+            acc.recordInfer(
+                ok = i % 4 != 0,
+                rttMs = (50 + i).toLong(),
+                serverElapsedMs = 30L,
+                error = if (i % 4 == 0) "timeout-$i" else "",
+                logEntry = CloudCallLogEntry(
+                    timestampMs = 1_700_000_000_000L + i * 1000L,
+                    op = "infer",
+                    mode = "both",
+                    pinyin = "py$i",
+                    preedit = "p y $i",
+                    context = "前文$i",
+                    localCandidates = listOf("本地$i"),
+                    ok = i % 4 != 0,
+                    best = if (i % 4 != 0) "推荐$i" else "",
+                    generated = if (i % 4 != 0) listOf("推荐$i") else emptyList(),
+                    reranked = if (i % 4 != 0) listOf("推荐$i", "本地$i") else emptyList(),
+                    roundTripMs = (50 + i).toLong(),
+                    serverElapsedMs = if (i % 4 != 0) 30L else 0L,
+                    error = if (i % 4 == 0) "timeout-$i" else "",
+                ),
+            )
+        }
+        val snap = acc.snapshot()
+        assertEquals(10, snap.recentLogs.size)
+        assertEquals("py15", snap.recentLogs.first().pinyin)
+        assertEquals("py6", snap.recentLogs.last().pinyin)
+
+        // JSON persistence roundtrip
+        val raw = acc.rawCounters()
+        val csv = acc.exportSamplesCsv()
+        val logsJson = acc.exportLogsJson()
+        val restored = CloudStatsAccumulator(maxSamples = 32, maxRecentLogs = 10)
+        restored.restore(
+            inferSuccess = raw.inferSuccess,
+            inferFailed = raw.inferFailed,
+            warmupRequests = raw.warmupRequests,
+            totalRttMs = raw.totalRttMs,
+            totalServerMs = raw.totalServerMs,
+            serverSampleCount = raw.serverSampleCount,
+            samplesCsv = csv,
+            logsJson = logsJson,
+        )
+        assertEquals(snap.recentLogs, restored.snapshot().recentLogs)
+
+        // clearLogs clears logs without resetting counters
+        restored.clearLogs()
+        assertTrue(restored.snapshot().recentLogs.isEmpty())
+        assertEquals(15L, restored.snapshot().totalRequests)
+    }
 }
