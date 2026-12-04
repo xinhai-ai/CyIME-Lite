@@ -1,0 +1,105 @@
+package com.kingzcheung.xime.cloud
+
+import com.kingzcheung.xime.service.CandidateAction
+import com.kingzcheung.xime.service.CandidateState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CloudImeClientTest {
+
+    @Test
+    fun `huawei signer encodes urn colons and produces deterministic SDK-HMAC-SHA256 header`() {
+        val body = """{"op":"infer","mode":"tongbian","pinyin":"nihao"}""".toByteArray(Charsets.UTF_8)
+        val signed = HuaweiSigner.signPost(
+            region = "cn-north-4",
+            projectId = "proj123",
+            functionUrn = "urn:fss:cn-north-4:proj123:function:default:cyime:latest",
+            ak = "TEST_AK",
+            sk = "TEST_SK",
+            body = body,
+            timestampUtc = "20261204T020000Z",
+        )
+        assertEquals(
+            "https://functiongraph.cn-north-4.myhuaweicloud.com/v2/proj123/fgs/functions/urn%3Afss%3Acn-north-4%3Aproj123%3Afunction%3Adefault%3Acyime%3Alatest/invocations",
+            signed.url,
+        )
+        assertEquals("20261204T020000Z", signed.headers["X-Sdk-Date"])
+        val auth = signed.headers["Authorization"].orEmpty()
+        assertTrue(auth.startsWith("SDK-HMAC-SHA256 Access=TEST_AK, SignedHeaders=content-type;host;x-sdk-date, Signature="))
+        val sig = auth.substringAfter("Signature=")
+        assertEquals(64, sig.length)
+        assertTrue(sig.all { it in '0'..'9' || it in 'a'..'f' })
+    }
+
+    @Test
+    fun `parseResponse unwraps FunctionGraph result wrapper and direct JSON`() {
+        val wrapped = """{"request_id":"req-1","result":"{\"ok\":true,\"mode\":\"tongbian\",\"best\":\"我想学好Rust\",\"generated\":[\"我想学好Rust\"],\"elapsed_ms\":35}","status":200}"""
+        val parsed = CloudCandidateClient.parseResponse(wrapped, roundTripMs = 88)
+        assertTrue(parsed.ok)
+        assertEquals("tongbian", parsed.mode)
+        assertEquals("我想学好Rust", parsed.best)
+        assertEquals(listOf("我想学好Rust"), parsed.generated)
+        assertEquals(35L, parsed.serverElapsedMs)
+        assertEquals(88L, parsed.roundTripMs)
+
+        val direct = """{"ok":true,"mode":"zhiyi","best":"接口","reranked":["接口","借口"],"elapsed_ms":3}"""
+        val parsed2 = CloudCandidateClient.parseResponse(direct, roundTripMs = 40)
+        assertTrue(parsed2.ok)
+        assertEquals("接口", parsed2.best)
+        assertEquals(listOf("接口", "借口"), parsed2.reranked)
+    }
+
+    @Test
+    fun `mergeIntoState inserts Tongbian sentence at slot 2 with plugin action and rejects stale revisions`() {
+        val base = CandidateState(
+            candidates = listOf("我想学好如斯", "我想学好入司"),
+            candidateComments = listOf("", ""),
+            inputText = "woxiangxuehaorust",
+            isComposing = true,
+            engineRevision = 10L,
+        )
+        val resp = CloudInferResponse(
+            ok = true,
+            mode = "tongbian",
+            best = "我想学好Rust",
+            generated = listOf("我想学好Rust"),
+        )
+        // Stale revision rejected
+        assertNull(CloudCandidateClient.mergeIntoState(base, expectedRevision = 9L, expectedInput = "woxiangxuehaorust", response = resp))
+        // Fresh revision accepted: keeps slot 0 intact, inserts cloud candidate at slot 1
+        val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = resp)
+        assertNotNull(merged)
+        assertEquals(listOf("我想学好如斯", "我想学好Rust", "我想学好入司"), merged!!.candidates)
+        assertEquals(listOf("", "☁", ""), merged.candidateComments)
+        assertEquals(CandidateAction.engine(0), merged.candidateActions[0])
+        assertEquals(CandidateAction.plugin("我想学好Rust"), merged.candidateActions[1])
+        assertEquals(CandidateAction.engine(1), merged.candidateActions[2])
+    }
+
+    @Test
+    fun `mergeIntoState reorders Zhiyi candidates while preserving original engine indices`() {
+        val base = CandidateState(
+            candidates = listOf("借口", "街口", "接口"),
+            candidateComments = listOf("", "", ""),
+            inputText = "jiekou",
+            isComposing = true,
+            engineRevision = 7L,
+        )
+        val resp = CloudInferResponse(
+            ok = true,
+            mode = "zhiyi",
+            best = "接口",
+            reranked = listOf("接口", "借口", "街口"),
+        )
+        val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 7L, expectedInput = "jiekou", response = resp)
+        assertNotNull(merged)
+        assertEquals(listOf("借口", "接口", "街口"), merged!!.candidates)
+        assertEquals(listOf("", "☁", ""), merged.candidateComments)
+        assertEquals(listOf(CandidateAction.engine(0), CandidateAction.engine(2), CandidateAction.engine(1)), merged.candidateActions)
+        assertFalse(merged.candidateActions[1].isPluginCandidate)
+    }
+}

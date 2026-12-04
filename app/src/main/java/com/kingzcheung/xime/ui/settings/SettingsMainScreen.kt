@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.twotone.BatterySaver
+import androidx.compose.material.icons.twotone.Cloud
 import androidx.compose.material.icons.twotone.ContentPaste
 import androidx.compose.material.icons.twotone.ImportExport
 import androidx.compose.material.icons.twotone.Info
@@ -53,6 +54,7 @@ fun SettingsMainContent(
     onNavigateToTyping: () -> Unit,
     onNavigateToDictionary: () -> Unit,
     onNavigateToClipboard: () -> Unit,
+    onNavigateToCloudIme: () -> Unit,
     onNavigateToBackup: () -> Unit,
     onNavigateToPowerMemory: () -> Unit,
     onNavigateToAbout: () -> Unit,
@@ -179,6 +181,13 @@ fun SettingsMainContent(
 
             item {
                 SettingsSection(title = "其他") {
+                    SettingsItem(
+                        title = "云端增强（通变 / 知意）",
+                        subtitle = "可选连接私有云函数，异步整句生成与前文消歧",
+                        icon = Icons.TwoTone.Cloud,
+                        onClick = onNavigateToCloudIme,
+                    )
+                    SettingsRowDivider()
                     SettingsItem(
                         title = "备份与导入导出",
                         subtitle = "导入导出设置、个人词库、联想学习与剪贴板",

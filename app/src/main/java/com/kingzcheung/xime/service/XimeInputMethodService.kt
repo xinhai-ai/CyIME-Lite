@@ -3451,6 +3451,15 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         KeyLatencyProbe.refresh(window.window)
         startRuntimeObservation()
         DictionaryPrefetch.onShow(this, serviceScope, rimeEngine)
+        // 私有云端增强开启时，键盘弹起即异步预热云函数实例（3 分钟节流），隐藏冷启动
+        val cloudSettings = com.kingzcheung.xime.cloud.CloudImeConfig.load(this)
+        if (cloudSettings.isActive && !com.kingzcheung.xime.settings.IncognitoState.active &&
+            !com.kingzcheung.xime.settings.IncognitoState.passwordField
+        ) {
+            serviceScope.launch(Dispatchers.IO) {
+                com.kingzcheung.xime.cloud.CloudCandidateClient.warmupIfNeeded(cloudSettings)
+            }
+        }
         info?.let { updateEnterKeyText(it) }
         updateHardwareKeyboardConnection()
         applyCompactMode()

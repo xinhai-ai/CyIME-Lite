@@ -1,0 +1,336 @@
+package com.kingzcheung.xime.cloud
+
+import android.os.SystemClock
+import android.util.Log
+import com.kingzcheung.xime.service.CandidateAction
+import com.kingzcheung.xime.service.CandidateState
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
+
+data class CloudInferResponse(
+    val ok: Boolean,
+    val mode: String = "",
+    val best: String = "",
+    val generated: List<String> = emptyList(),
+    val reranked: List<String> = emptyList(),
+    val serverElapsedMs: Long = 0L,
+    val roundTripMs: Long = 0L,
+    val error: String = "",
+)
+
+/**
+ * 私有云端异步推理客户端（基于系统 HttpURLConnection Keep-Alive，零额外依赖）。
+ *
+ * 特性：
+ * - 支持华为云 FunctionGraph `InvokeFunction`（`SDK-HMAC-SHA256`）与通用 HTTP 接口
+ * - 自动兼容 FunctionGraph 外层 `{"result": "..."}` 包装与直接 JSON 响应
+ * - 弹键盘 `/warmup` 预热节流（每 3 分钟最多一次），隐藏 Serverless 冷启动
+ * - 连续失败自动退避 30 秒，断网或弱网时零阻塞、零报错干扰打字
+ */
+object CloudCandidateClient {
+    private const val TAG = "CloudCandidateClient"
+    private const val CONNECT_TIMEOUT_MS = 1800
+    private const val READ_TIMEOUT_MS = 2500
+    private const val WARMUP_TIMEOUT_MS = 6000
+    private const val WARMUP_COOLDOWN_MS = 180_000L
+    private const val FAILURE_BACKOFF_MS = 30_000L
+
+    private val lastWarmupAt = AtomicLong(0L)
+    private val consecutiveFailures = AtomicLong(0L)
+    private val backoffUntil = AtomicLong(0L)
+
+    fun resetBackoff() {
+        consecutiveFailures.set(0L)
+        backoffUntil.set(0L)
+    }
+
+    /** 键盘弹起时后台静默预热云函数实例（节流 3 分钟，不阻塞任何输入）。 */
+    fun warmupIfNeeded(settings: CloudImeSettings) {
+        if (!settings.isActive) return
+        val now = SystemClock.uptimeMillis()
+        if (now < backoffUntil.get()) return
+        val prev = lastWarmupAt.get()
+        if (prev != 0L && now - prev < WARMUP_COOLDOWN_MS) return
+        if (!lastWarmupAt.compareAndSet(prev, now)) return
+
+        val body = JSONObject()
+            .put("op", "warmup")
+            .put("mode", settings.mode.id)
+            .toString()
+        runCatching {
+            postJson(settings, body, connectMs = 2500, readMs = WARMUP_TIMEOUT_MS)
+        }.onSuccess {
+            consecutiveFailures.set(0L)
+        }.onFailure {
+            Log.d(TAG, "warmup skipped: ${it.message}")
+        }
+    }
+
+    /** 执行一次云端推理（应在 Dispatchers.IO 线程调用）。 */
+    fun infer(
+        settings: CloudImeSettings,
+        pinyin: String,
+        preedit: String,
+        contextBefore: String,
+        localCandidates: List<String>,
+        beam: Int = 3,
+        ignoreBackoff: Boolean = false,
+    ): CloudInferResponse {
+        if (!settings.isActive) return CloudInferResponse(ok = false, error = "未启用或未配置云端参数")
+        val now = SystemClock.uptimeMillis()
+        if (!ignoreBackoff && now < backoffUntil.get()) {
+            return CloudInferResponse(ok = false, error = "backoff")
+        }
+
+        val payload = JSONObject().apply {
+            put("op", "infer")
+            put("mode", settings.mode.id)
+            put("pinyin", pinyin)
+            put("preedit", preedit)
+            if (settings.sendContext && contextBefore.isNotEmpty()) {
+                put("context", contextBefore.takeLast(32))
+            }
+            if (localCandidates.isNotEmpty()) {
+                val arr = JSONArray()
+                localCandidates.take(8).forEach { arr.put(it) }
+                put("candidates", arr)
+            }
+            put("beam", beam)
+        }.toString()
+
+        val t0 = SystemClock.elapsedRealtime()
+        return try {
+            val raw = postJson(settings, payload, connectMs = CONNECT_TIMEOUT_MS, readMs = READ_TIMEOUT_MS)
+            val rtt = SystemClock.elapsedRealtime() - t0
+            val parsed = parseResponse(raw, rtt)
+            if (parsed.ok) {
+                consecutiveFailures.set(0L)
+                backoffUntil.set(0L)
+            } else {
+                recordFailure()
+            }
+            parsed
+        } catch (e: Exception) {
+            recordFailure()
+            CloudInferResponse(
+                ok = false,
+                roundTripMs = SystemClock.elapsedRealtime() - t0,
+                error = e.message ?: e.javaClass.simpleName,
+            )
+        }
+    }
+
+    private fun recordFailure() {
+        val n = consecutiveFailures.incrementAndGet()
+        if (n >= 3L) {
+            backoffUntil.set(SystemClock.uptimeMillis() + FAILURE_BACKOFF_MS)
+        }
+    }
+
+    private fun postJson(settings: CloudImeSettings, jsonBody: String, connectMs: Int, readMs: Int): String {
+        val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+        val urlStr: String
+        val headers: Map<String, String>
+        when (settings.provider) {
+            CloudProvider.HUAWEI_FG -> {
+                val signed = HuaweiSigner.signPost(
+                    region = settings.huaweiRegion,
+                    projectId = settings.huaweiProjectId,
+                    functionUrn = settings.huaweiFunctionUrn,
+                    ak = settings.huaweiAk,
+                    sk = settings.huaweiSk,
+                    body = bodyBytes,
+                )
+                urlStr = signed.url
+                headers = signed.headers
+            }
+            CloudProvider.GENERIC_HTTP -> {
+                urlStr = settings.httpUrl
+                val map = linkedMapOf("Content-Type" to "application/json; charset=utf-8")
+                if (settings.httpToken.isNotBlank()) {
+                    map["Authorization"] = "Bearer ${settings.httpToken}"
+                }
+                headers = map
+            }
+        }
+
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            doInput = true
+            useCaches = false
+            connectTimeout = connectMs
+            readTimeout = readMs
+            setFixedLengthStreamingMode(bodyBytes.size)
+            setRequestProperty("Connection", "keep-alive")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        var shouldDisconnect = false
+        try {
+            conn.outputStream.use { it.write(bodyBytes) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val text = stream?.use { input ->
+                val buf = ByteArrayOutputStream()
+                val chunk = ByteArray(4096)
+                val bis = BufferedInputStream(input)
+                while (true) {
+                    val n = bis.read(chunk)
+                    if (n < 0) break
+                    if (buf.size() < 256 * 1024) {
+                        buf.write(chunk, 0, n)
+                    }
+                    // 即使超出 256 KB 仍读完剩余字节，保证底层 Keep-Alive 连接可安全归还连接池
+                }
+                buf.toString(StandardCharsets.UTF_8.name())
+            }.orEmpty()
+            if (code !in 200..299) {
+                shouldDisconnect = true
+                throw IllegalStateException("HTTP $code: ${text.take(200)}")
+            }
+            // 正常 2xx 且响应流已完整读至 EOF 并关闭：不调 disconnect()，让 Android 连接池复用 TCP+TLS 长连接
+            return text
+        } catch (e: Exception) {
+            shouldDisconnect = true
+            throw e
+        } finally {
+            if (shouldDisconnect) conn.disconnect()
+        }
+    }
+
+    /** 解析返回 JSON：自动解包华为云 FunctionGraph `{"result": "..."}` 外壳。 */
+    internal fun parseResponse(raw: String, roundTripMs: Long): CloudInferResponse {
+        val root = JSONObject(raw)
+        val inner: JSONObject = when (val res = root.opt("result")) {
+            is JSONObject -> res
+            is String -> {
+                val trimmed = res.trim()
+                if (trimmed.startsWith("{")) JSONObject(trimmed) else root
+            }
+            else -> root
+        }
+        val ok = inner.optBoolean("ok", false)
+        if (!ok) {
+            val err = inner.optString("error").ifBlank { root.optString("error_msg").ifBlank { "未知错误" } }
+            return CloudInferResponse(ok = false, roundTripMs = roundTripMs, error = err)
+        }
+        fun stringList(key: String): List<String> {
+            val arr = inner.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }
+        return CloudInferResponse(
+            ok = true,
+            mode = inner.optString("mode", ""),
+            best = inner.optString("best", ""),
+            generated = stringList("generated"),
+            reranked = stringList("reranked"),
+            serverElapsedMs = inner.optLong("elapsed_ms", 0L),
+            roundTripMs = roundTripMs,
+        )
+    }
+
+    /**
+     * 将云端结果安全合并到当前 [CandidateState]（纯函数，易于单测）：
+     * - 仅当 `engineRevision` 与 `inputText` 仍完全一致时生效，防过期覆盖；
+     * - **含章·通变** 生成的新整句若不在原候选首位，插入到第 2 位（带 `☁` 注释），
+     *   避免突然替换首位导致用户按空格误上屏；若首位本地候选为空则放第 1 位；
+     * - **知意** 仅在现有候选上重排顺序，不凭空造词，通过 `CandidateAction.engine(origIdx)` 保留原引擎选词学习；
+     * - **双模型联合** 既将通变生成的独特整句并入候选栏（带 `☁` 标），又用知意的排序权重优化前排顺序。
+     */
+    fun mergeIntoState(
+        current: CandidateState,
+        expectedRevision: Long,
+        expectedInput: String,
+        response: CloudInferResponse,
+    ): CandidateState? {
+        if (!response.ok) return null
+        if (current.engineRevision != expectedRevision || current.inputText != expectedInput) return null
+        if (!current.isComposing || current.candidates.isEmpty()) return null
+
+        val origCands = current.candidates
+        val origComments = current.candidateComments
+        val origActions = if (current.candidateActions.size == origCands.size) {
+            current.candidateActions
+        } else {
+            origCands.indices.map { CandidateAction.engine(it) }
+        }
+
+        // 建立原候选文本 → (comment, action) 映射
+        val origByText = LinkedHashMap<String, Pair<String, CandidateAction>>(origCands.size)
+        for (i in origCands.indices) {
+            origByText.putIfAbsent(origCands[i], (origComments.getOrElse(i) { "" }) to origActions[i])
+        }
+
+        val newCands = ArrayList<String>(origCands.size + 2)
+        val newComments = ArrayList<String>(origCands.size + 2)
+        val newActions = ArrayList<CandidateAction>(origCands.size + 2)
+        val seen = HashSet<String>()
+
+        fun addExisting(text: String, tag: String = "") {
+            if (!seen.add(text)) return
+            val orig = origByText[text] ?: return
+            newCands += text
+            val comment = if (tag.isNotEmpty() && orig.first.isEmpty()) tag else orig.first
+            newComments += comment
+            newActions += orig.second
+        }
+
+        fun addGenerated(text: String) {
+            if (text.isBlank() || !seen.add(text)) return
+            val orig = origByText[text]
+            if (orig != null) {
+                newCands += text
+                newComments += orig.first.ifEmpty { "☁" }
+                newActions += orig.second
+            } else {
+                newCands += text
+                newComments += "☁"
+                newActions += CandidateAction.plugin(text)
+            }
+        }
+
+        when (response.mode) {
+            CloudModelMode.TONGBIAN.id -> {
+                val topGen = response.generated.firstOrNull { it.isNotBlank() } ?: return null
+                if (topGen == origCands.firstOrNull()) return null
+                // 保持第 1 候选不变（防抢手误上屏），将云端通变整句插入第 2 位
+                addExisting(origCands[0])
+                addGenerated(topGen)
+                for (i in 1 until origCands.size) addExisting(origCands[i])
+            }
+            CloudModelMode.ZHIYI.id -> {
+                if (response.reranked.isEmpty()) return null
+                val topChoice = response.reranked.firstOrNull { it in origByText } ?: return null
+                if (topChoice == origCands.firstOrNull()) return null
+                // 知意按前文将最匹配候选提到第 2 位（带 ☁ 标），不破坏首位肌肉记忆
+                addExisting(origCands[0])
+                addExisting(topChoice, tag = "☁")
+                for (c in response.reranked) addExisting(c)
+                for (c in origCands) addExisting(c)
+            }
+            CloudModelMode.BOTH.id -> {
+                val best = response.best.ifBlank { response.generated.firstOrNull().orEmpty() }
+                if (best.isBlank()) return null
+                addExisting(origCands[0])
+                if (best != origCands[0]) addGenerated(best)
+                response.generated.firstOrNull()?.let { if (it != best && it != origCands[0]) addGenerated(it) }
+                for (c in response.reranked) addExisting(c)
+                for (c in origCands) addExisting(c)
+            }
+            else -> return null
+        }
+
+        if (newCands == origCands && newComments == origComments) return null
+        return current.copy(
+            candidates = newCands,
+            candidateComments = newComments,
+            candidateActions = newActions,
+        )
+    }
+}

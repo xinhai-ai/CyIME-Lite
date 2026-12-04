@@ -2,10 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 仅保留最基础的离线打字权限：按键震动 + 首次词库初始化前台服务 -->
+    <!-- 基础权限：按键震动 + 首次词库初始化前台服务；INTERNET 仅在用户主动开启私有云端增强时使用（默认关闭，零流量） -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name="com.kingzcheung.xime.XimeApplication"

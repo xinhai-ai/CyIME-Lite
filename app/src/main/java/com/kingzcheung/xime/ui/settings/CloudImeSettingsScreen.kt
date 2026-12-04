@@ -1,0 +1,277 @@
+package com.kingzcheung.xime.ui.settings
+
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.kingzcheung.xime.cloud.CloudCandidateClient
+import com.kingzcheung.xime.cloud.CloudImeConfig
+import com.kingzcheung.xime.cloud.CloudImeSettings
+import com.kingzcheung.xime.cloud.CloudModelMode
+import com.kingzcheung.xime.cloud.CloudProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun CloudImeSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var settings by remember { mutableStateOf(CloudImeConfig.load(context)) }
+    var testing by remember { mutableStateOf(false) }
+    var testResultText by remember { mutableStateOf<String?>(null) }
+
+    fun update(next: CloudImeSettings) {
+        settings = next
+        CloudImeConfig.save(context, next)
+        CloudCandidateClient.resetBackoff()
+    }
+
+    SimplePageScaffold(title = "云端增强（含章·通变 / 知意）", onBack = onBack) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "mode") {
+                SettingsSection(title = "推理模式（按需切换）") {
+                    CloudModelMode.entries.forEachIndexed { idx, mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { update(settings.copy(mode = mode)) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = settings.mode == mode,
+                                onClick = { update(settings.copy(mode = mode)) },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mode.label, style = MaterialTheme.typography.bodyLarge)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (idx < CloudModelMode.entries.lastIndex) SettingsRowDivider()
+                    }
+                }
+            }
+
+            item(key = "provider") {
+                SettingsSection(title = "私有云端服务配置") {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = settings.provider == CloudProvider.HUAWEI_FG,
+                                onClick = { update(settings.copy(provider = CloudProvider.HUAWEI_FG)) },
+                                label = { Text("华为云 FunctionGraph") },
+                            )
+                            FilterChip(
+                                selected = settings.provider == CloudProvider.GENERIC_HTTP,
+                                onClick = { update(settings.copy(provider = CloudProvider.GENERIC_HTTP)) },
+                                label = { Text("通用 HTTP") },
+                            )
+                        }
+
+                        if (settings.provider == CloudProvider.HUAWEI_FG) {
+                            Text(
+                                text = "直调 FunctionGraph 原生 invocations 接口（免域名、免备案、免 APIG），建议使用仅授予 fgs:function:invoke 权限的 IAM 子账号 AK/SK。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = settings.huaweiRegion,
+                                onValueChange = { update(settings.copy(huaweiRegion = it)) },
+                                label = { Text("区域 Region（如 cn-north-4 / cn-east-3）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.huaweiProjectId,
+                                onValueChange = { update(settings.copy(huaweiProjectId = it)) },
+                                label = { Text("项目 ID（Project ID）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.huaweiFunctionUrn,
+                                onValueChange = { update(settings.copy(huaweiFunctionUrn = it)) },
+                                label = { Text("函数 URN（urn:fss:...:latest）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.huaweiAk,
+                                onValueChange = { update(settings.copy(huaweiAk = it)) },
+                                label = { Text("Access Key (AK)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.huaweiSk,
+                                onValueChange = { update(settings.copy(huaweiSk = it)) },
+                                label = { Text("Secret Key (SK)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = "适用于阿里云 FC 3.0 默认域名（*.fcapp.run）或自建 cyime_cloud_server。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = settings.httpUrl,
+                                onValueChange = { update(settings.copy(httpUrl = it)) },
+                                label = { Text("服务端 URL（https://...）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.httpToken,
+                                onValueChange = { update(settings.copy(httpToken = it)) },
+                                label = { Text("Bearer Token（可选）") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "privacy") {
+                SettingsSection(title = "隐私与触发策略") {
+                    SimpleSwitchRow(
+                        title = "发送光标前文（最多 32 字）",
+                        subtitle = "仅「知意」与「双模型联合」用来结合语境消歧；密码/验证码/无痕模式永远硬性拦截不发送",
+                        checked = settings.sendContext,
+                        onCheckedChange = { update(settings.copy(sendContext = it)) },
+                    )
+                    SettingsRowDivider()
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "弹起键盘时会自动异步预热云函数，隐藏冷启动；云端结果以「☁」标记插在第 2 候选位，不抢占第 1 候选。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (testing) return@Button
+                                    val testSettings = if (settings.mode == CloudModelMode.OFF) {
+                                        settings.copy(mode = CloudModelMode.BOTH)
+                                    } else settings
+                                    if (!testSettings.isConfigured) {
+                                        Toast.makeText(context, "请先填完上面的服务端连接参数", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    testing = true
+                                    testResultText = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            CloudCandidateClient.infer(
+                                                settings = testSettings,
+                                                pinyin = if (testSettings.mode == CloudModelMode.ZHIYI) "jiekou" else "woxiangxuehaorust",
+                                                preedit = if (testSettings.mode == CloudModelMode.ZHIYI) "jie kou" else "wo xiang xue hao rust",
+                                                contextBefore = if (testSettings.mode == CloudModelMode.ZHIYI) "后端已经写好了这个HTTP" else "最近想转系统编程，",
+                                                localCandidates = if (testSettings.mode == CloudModelMode.ZHIYI) {
+                                                    listOf("借口", "接口", "街口")
+                                                } else {
+                                                    listOf("我想学好如斯", "我想学好入司")
+                                                },
+                                                ignoreBackoff = true,
+                                            )
+                                        }
+                                        testing = false
+                                        testResultText = if (res.ok) {
+                                            "连接成功（总耗时 ${res.roundTripMs} ms，服务端推理 ${res.serverElapsedMs} ms）\n" +
+                                                "推荐结果：${res.best.ifBlank { "无" }}"
+                                        } else {
+                                            "连接失败（${res.roundTripMs} ms）：${res.error}"
+                                        }
+                                    }
+                                },
+                                enabled = !testing,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (testing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("测试中…")
+                                } else {
+                                    Text("测试连接与延迟")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    update(CloudImeSettings())
+                                    testResultText = null
+                                    Toast.makeText(context, "已清空云端配置", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = !testing,
+                            ) {
+                                Text("清空")
+                            }
+                        }
+                        testResultText?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (msg.startsWith("连接成功")) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

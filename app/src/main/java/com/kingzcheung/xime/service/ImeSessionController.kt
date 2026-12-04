@@ -54,6 +54,8 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
     private var omissionJob: kotlinx.coroutines.Job? = null
     private var omissionRevision = 0L
     private val omissionPause = OmissionPause()
+    private var cloudJob: kotlinx.coroutines.Job? = null
+    private var cloudRevision = 0L
     /** 上一帧九键编码属于哪个输入框和方案；只有同一个才能借上一帧的字母编码，见 [com.kingzcheung.xime.rime.t9RawPreedit]。 */
     private var t9PreeditOwner: Pair<Long, String>? = null
 
@@ -117,6 +119,75 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 service.candidateState.value.engineRevision == state.engineRevision) {
                 omissionRevision = state.engineRevision + 1
                 service.updateUI()
+            }
+        }
+    }
+
+    /**
+     * 私有云端异步增强（含章·通变 / 知意 / 双模型联合）：
+     * - 仅在用户主动开启并配置后触发；密码框/无痕模式硬性禁止；
+     * - 防抖等待后再发网络请求，返回时严格核对 `engineRevision` 与 `inputText`，过期即丢弃。
+     */
+    private fun scheduleCloudEnhancement(ascii: Boolean) {
+        val state = service.candidateState.value
+        if (state.engineRevision == cloudRevision) return
+        cloudRevision = state.engineRevision
+        cloudJob?.cancel()
+
+        if (ascii || !service.isChineseMode || !state.isComposing || state.hasPrevPage ||
+            state.candidates.isEmpty() ||
+            com.kingzcheung.xime.settings.IncognitoState.active ||
+            com.kingzcheung.xime.settings.IncognitoState.passwordField ||
+            com.kingzcheung.xime.settings.IncognitoState.sensitiveEditor
+        ) return
+
+        val cloud = com.kingzcheung.xime.cloud.CloudImeConfig.load(service)
+        if (!cloud.isActive) return
+
+        val input = state.inputText
+        val minLen = if (cloud.mode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 3 else 5
+        if (input.length !in minLen..64 || !input.all { it in 'a'..'z' }) return
+
+        val sessionId = service.uiState.value.inputSessionId
+        val expectedRev = state.engineRevision
+        val preedit = state.preeditText
+        val localCands = state.candidates.take(8)
+
+        cloudJob = service.serviceScope.launch(Dispatchers.Main.immediate) {
+            kotlinx.coroutines.delay(cloud.debounceMs.toLong())
+            val live = service.candidateState.value
+            if (service.uiState.value.inputSessionId != sessionId ||
+                live.engineRevision != expectedRev ||
+                live.inputText != input ||
+                service.inputCommands.hasPendingCommands
+            ) return@launch
+
+            val contextBefore = if (cloud.sendContext && cloud.mode != com.kingzcheung.xime.cloud.CloudModelMode.TONGBIAN) {
+                val raw = runCatching {
+                    service.currentInputConnection?.getTextBeforeCursor(36, 0)?.toString()
+                }.getOrNull().orEmpty()
+                if (preedit.isNotEmpty() && raw.endsWith(preedit)) raw.dropLast(preedit.length) else raw
+            } else ""
+
+            val resp = withContext(Dispatchers.IO) {
+                com.kingzcheung.xime.cloud.CloudCandidateClient.infer(
+                    settings = cloud,
+                    pinyin = input,
+                    preedit = preedit,
+                    contextBefore = contextBefore,
+                    localCandidates = localCands,
+                )
+            }
+
+            if (service.uiState.value.inputSessionId != sessionId) return@launch
+            val merged = com.kingzcheung.xime.cloud.CloudCandidateClient.mergeIntoState(
+                current = service.candidateState.value,
+                expectedRevision = expectedRev,
+                expectedInput = input,
+                response = resp,
+            )
+            if (merged != null) {
+                service.candidateState.value = merged
             }
         }
     }
@@ -264,6 +335,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         }
         // 展开态时刷新跨页全量候选并重置页码（编码已变化）
         scheduleOmission(isAsciiMode)
+        scheduleCloudEnhancement(isAsciiMode)
         service.refreshExpandedCandidates()
 
         if (pendingEnglish.isNotEmpty() && !service.isSecretEditor() && service.supportsEnglishCandidateReplace() &&
@@ -419,6 +491,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         service.uiState.value = service.uiState.value.copy(isAsciiMode = isAsciiMode)
         // 展开态时刷新跨页全量候选并重置页码（编码已变化）
         scheduleOmission(isAsciiMode)
+        scheduleCloudEnhancement(isAsciiMode)
         service.refreshExpandedCandidates()
         // 候选展开页：编码删空（候选与联想均空）时自动收起，不留空页
         service.maybeCollapseCandidatePage()
