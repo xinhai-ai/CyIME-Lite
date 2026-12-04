@@ -78,6 +78,7 @@ object CloudImeConfig {
     private var cached: CloudImeSettings? = null
 
     fun load(context: Context): CloudImeSettings {
+        CloudNetworkStats.ensureLoaded(context)
         cached?.let { return it }
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return CloudImeSettings(

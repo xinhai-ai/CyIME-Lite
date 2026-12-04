@@ -102,4 +102,63 @@ class CloudImeClientTest {
         assertEquals(listOf(CandidateAction.engine(0), CandidateAction.engine(2), CandidateAction.engine(1)), merged.candidateActions)
         assertFalse(merged.candidateActions[1].isPluginCandidate)
     }
+
+    @Test
+    fun `cloud stats accumulator computes total avg p95 p99 and restores cleanly`() {
+        val acc = CloudStatsAccumulator(maxSamples = 100)
+        // Empty state
+        val empty = acc.snapshot()
+        assertEquals(0L, empty.totalRequests)
+        assertEquals(0L, empty.avgLatencyMs)
+        assertEquals(0L, empty.p95LatencyMs)
+        assertEquals(0L, empty.p99LatencyMs)
+
+        // Record 1..100 ms successful inferences + 2 failures + 3 warmups
+        for (ms in 1L..100L) {
+            acc.recordInfer(ok = true, rttMs = ms, serverElapsedMs = 40L)
+        }
+        acc.recordInfer(ok = false, rttMs = 2500L)
+        acc.recordInfer(ok = false, rttMs = 5L)
+        repeat(3) { acc.recordWarmup() }
+
+        val snap = acc.snapshot()
+        assertEquals(105L, snap.totalRequests)
+        assertEquals(100L, snap.inferSuccess)
+        assertEquals(2L, snap.inferFailed)
+        assertEquals(3L, snap.warmupRequests)
+        assertEquals(50L, snap.avgLatencyMs) // 5050 / 100
+        assertEquals(95L, snap.p95LatencyMs)
+        assertEquals(99L, snap.p99LatencyMs)
+        assertEquals(40L, snap.avgServerMs)
+        assertEquals(100, snap.sampleCount)
+
+        // Export & restore roundtrip
+        val raw = acc.rawCounters()
+        val csv = acc.exportSamplesCsv()
+        val restored = CloudStatsAccumulator(maxSamples = 100)
+        restored.restore(
+            inferSuccess = raw.inferSuccess,
+            inferFailed = raw.inferFailed,
+            warmupRequests = raw.warmupRequests,
+            totalRttMs = raw.totalRttMs,
+            totalServerMs = raw.totalServerMs,
+            serverSampleCount = raw.serverSampleCount,
+            samplesCsv = csv,
+        )
+        assertEquals(snap, restored.snapshot())
+
+        // Ring buffer wrap-around overwrites oldest samples
+        for (i in 0 until 100) {
+            restored.recordInfer(ok = true, rttMs = 200L, serverElapsedMs = 60L)
+        }
+        val wrapped = restored.snapshot()
+        assertEquals(205L, wrapped.totalRequests)
+        assertEquals(125L, wrapped.avgLatencyMs) // (5050 + 20000) / 200 = 125
+        assertEquals(200L, wrapped.p95LatencyMs)
+        assertEquals(200L, wrapped.p99LatencyMs)
+
+        // Reset clears everything
+        restored.reset()
+        assertEquals(CloudNetworkStatsSnapshot(), restored.snapshot())
+    }
 }

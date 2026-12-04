@@ -63,6 +63,7 @@ object CloudCandidateClient {
             .put("op", "warmup")
             .put("mode", settings.mode.id)
             .toString()
+        CloudNetworkStats.recordWarmup()
         runCatching {
             postJson(settings, body, connectMs = 2500, readMs = WARMUP_TIMEOUT_MS)
         }.onSuccess {
@@ -109,6 +110,11 @@ object CloudCandidateClient {
             val raw = postJson(settings, payload, connectMs = CONNECT_TIMEOUT_MS, readMs = READ_TIMEOUT_MS)
             val rtt = SystemClock.elapsedRealtime() - t0
             val parsed = parseResponse(raw, rtt)
+            CloudNetworkStats.recordInfer(
+                ok = parsed.ok,
+                rttMs = rtt,
+                serverElapsedMs = parsed.serverElapsedMs,
+            )
             if (parsed.ok) {
                 consecutiveFailures.set(0L)
                 backoffUntil.set(0L)
@@ -117,10 +123,12 @@ object CloudCandidateClient {
             }
             parsed
         } catch (e: Exception) {
+            val rtt = SystemClock.elapsedRealtime() - t0
+            CloudNetworkStats.recordInfer(ok = false, rttMs = rtt)
             recordFailure()
             CloudInferResponse(
                 ok = false,
-                roundTripMs = SystemClock.elapsedRealtime() - t0,
+                roundTripMs = rtt,
                 error = e.message ?: e.javaClass.simpleName,
             )
         }

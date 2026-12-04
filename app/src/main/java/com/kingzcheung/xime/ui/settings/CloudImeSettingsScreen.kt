@@ -21,8 +21,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.cloud.CloudCandidateClient
 import com.kingzcheung.xime.cloud.CloudImeConfig
 import com.kingzcheung.xime.cloud.CloudImeSettings
 import com.kingzcheung.xime.cloud.CloudModelMode
+import com.kingzcheung.xime.cloud.CloudNetworkStats
 import com.kingzcheung.xime.cloud.CloudProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +52,7 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(CloudImeConfig.load(context)) }
+    val stats by CloudNetworkStats.state.collectAsState()
     var testing by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<String?>(null) }
 
@@ -90,6 +96,75 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                             }
                         }
                         if (idx < CloudModelMode.entries.lastIndex) SettingsRowDivider()
+                    }
+                }
+            }
+
+            item(key = "stats") {
+                SettingsSection(title = "联网统计") {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val hasLatency = stats.inferSuccess > 0L
+                        fun fmtMs(v: Long): String = if (hasLatency) "$v ms" else "—"
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CloudStatTile(
+                                label = "总请求数",
+                                value = stats.totalRequests.toString(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CloudStatTile(
+                                label = "平均延迟",
+                                value = fmtMs(stats.avgLatencyMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CloudStatTile(
+                                label = "P95 延迟",
+                                value = fmtMs(stats.p95LatencyMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CloudStatTile(
+                                label = "P99 延迟",
+                                value = fmtMs(stats.p99LatencyMs),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val detail = buildString {
+                                append("推理成功 ${stats.inferSuccess} · 失败 ${stats.inferFailed} · 预热 ${stats.warmupRequests}")
+                                if (stats.avgServerMs > 0L) {
+                                    append("\n云端推理均值 ${stats.avgServerMs} ms（P95/P99 基于最近 ${stats.sampleCount} 次）")
+                                }
+                            }
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    CloudNetworkStats.reset(context)
+                                    Toast.makeText(context, "已重置联网统计", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = stats.totalRequests > 0L,
+                            ) {
+                                Text("重置")
+                            }
+                        }
                     }
                 }
             }
@@ -272,6 +347,36 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CloudStatTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
