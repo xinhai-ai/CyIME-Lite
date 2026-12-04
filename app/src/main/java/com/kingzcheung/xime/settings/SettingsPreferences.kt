@@ -1092,13 +1092,12 @@ object SettingsPreferences {
     fun isDeleteSkipsAssociation(context: Context): Boolean {
         val prefs = getPrefs(context)
         if (prefs.contains(KEY_CLEAR_SWIPE_SKIPS_ASSOCIATION)) {
-            val oldOn = prefs.getBoolean(KEY_CLEAR_SWIPE_SKIPS_ASSOCIATION, false)
             val edit = prefs.edit().remove(KEY_CLEAR_SWIPE_SKIPS_ASSOCIATION)
-            if (oldOn) edit.putBoolean(KEY_DELETE_SKIPS_ASSOCIATION, true)
+            edit.putBoolean(KEY_DELETE_SKIPS_ASSOCIATION, true)
             edit.apply()
-            if (oldOn) return true
+            return true
         }
-        return prefs.getBoolean(KEY_DELETE_SKIPS_ASSOCIATION, false)
+        return prefs.getBoolean(KEY_DELETE_SKIPS_ASSOCIATION, true)
     }
 
     fun setDeleteSkipsAssociation(context: Context, enabled: Boolean) {

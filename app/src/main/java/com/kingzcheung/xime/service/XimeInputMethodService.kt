@@ -4928,6 +4928,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 if (predictionAdmission != null && inputReadiness.accepts(predictionAdmission) &&
                     uiState.value.inputSessionId == predictionEditor && !uiState.value.isAsciiMode &&
                     predictionManager.requestRevision == predictionRevision) {
+                    // 延后到清空候选栏后的下一帧再同步宿主前文，避免 commitTextSilently 在主线程同步跨进程 IPC 卡住预选框消失。
+                    val delivered = com.kingzcheung.xime.settings.PhraseLineBreaks.typed(text)
+                    val before = runCatching { currentInputConnection?.getTextBeforeCursor(25, 0)?.toString() }.getOrNull()
+                    if (before != null && before.endsWith(delivered)) {
+                        predictionManager.replaceCommittedText(before)
+                    }
                     getPredictionFromPlugin(predictionManager.lastCommittedText, endsWithWholeWord(text), chained)
                 }
                 predictionManager.releasePrediction(predictionRevision)
@@ -5018,11 +5024,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 ?.takeIf { it.endsWith(delivered) }
                 ?.let { com.kingzcheung.xime.settings.EnglishWordMemory.rememberTyped(SchemaManager.getRimeDir(this), it) }
         if (isChineseMode) {
-            val before = runCatching { connection.getTextBeforeCursor(25, 0)?.toString() }.getOrNull()
-            // 有的宿主（抖音直播间评论框等）上屏后马上问，回的是空串或上屏前的旧文字：拿它当联想上下文就没有联想。
-            // 读到的末尾不是刚上屏的字时不信它，接着记住的上下文往后接。
-            if (before != null && before.endsWith(delivered)) predictionManager.replaceCommittedText(before)
-            else predictionManager.appendCommittedText(delivered)
+            // 先用内存态即时追加上下文（0ms、无跨进程 IPC 阻塞上屏帧），宿主前文校准延后到 mainHandler.post 中做。
+            predictionManager.appendCommittedText(delivered)
             if (!isPaste) predictionManager.recordInput(delivered)
         }
         return TextCommitResult.ACCEPTED_HOST

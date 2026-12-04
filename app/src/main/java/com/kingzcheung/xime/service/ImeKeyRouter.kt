@@ -1404,8 +1404,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     // 「只清空光标前的内容」（默认关）：清输入框时光标后的字留着。
                     val beforeOnly = clearPrefs.getBoolean(
                         com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.CLEAR_BEFORE_CURSOR_ONLY_KEY, false)
-                    // 「退格直接删字」同时管滑动清空（原「滑动清空时跳过联想」11-08 并入）。
-                    val skipAssociation = SettingsPreferences.isDeleteSkipsAssociation(service)
+                    // 联想词绝不占用删除与滑动清空（剪贴板预览仍安全先收起）。
+                    val skipAssociation = true
                     val scope = ClearAllScope.of(hasInputState(candState, includeAssociation = !skipAssociation), wholeField)
                     service.lastClearedComposition = null
                     service.rimeEngine.discardClearUndo()
@@ -2500,7 +2500,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 !candState.isDigitPhraseList) ||
                 candState.isShowingRecentClipboard,
             predictionPending = predictionWasPending,
-        ).skippingAssociation(SettingsPreferences.isDeleteSkipsAssociation(service), candState.isShowingRecentClipboard)
+        ).skippingAssociation(enabled = true, clipboardShown = candState.isShowingRecentClipboard)
         if (target == DeletionTarget.WAIT) return
         if (hold?.allowsDeletion(target.consumesImeContent) == false) return
 
@@ -2849,14 +2849,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             submit = { text -> withEditor {
                 val previousText = if (pending.isPrivate) "" else service.predictionManager.lastCommittedText
                 val committedPinyin = service.candidateState.value.inputText
-                val contextBeforeCommit = if (!pending.isPrivate && committedPinyin.isNotEmpty()) {
-                    val beforeCursor = runCatching {
-                        service.currentInputConnection?.getTextBeforeCursor(32, 0)?.toString()
-                    }.getOrNull().orEmpty()
-                    val pre = service.candidateState.value.preeditText
-                    val stripped = if (pre.isNotEmpty() && beforeCursor.endsWith(pre)) beforeCursor.dropLast(pre.length) else beforeCursor
-                    stripped.ifEmpty { previousText }
-                } else ""
+                // 绝不在上屏主线程帧内做同步 getTextBeforeCursor 跨进程 IPC，直接使用内存态上文（0ms）。
+                val contextBeforeCommit = if (!pending.isPrivate && committedPinyin.isNotEmpty()) previousText else ""
                 val outcome = if (pending.isPrivate) {
                     service.submitPrivateText(text, pending.caret)
                 } else {
@@ -3045,6 +3039,9 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             val snapshot = service.candidateState.value
             if (commitHeldCandidateEnglish(snapshot, index)) return
             service.sessionController.cancelPendingCloudAndOmission()
+            if (snapshot.cloudSuggestion.isNotEmpty()) {
+                service.candidateState.value = snapshot.copy(cloudSuggestion = "", cloudSuggestionInput = "", cloudSuggestionAction = null)
+            }
             postRimeJob("select") {
                 selectCandidateAsync(index, snapshot = snapshot)
             }
@@ -3058,11 +3055,18 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (suggestion.isEmpty()) return
         service.composeViewRef?.let { service.feedbackManager.performKeyPressEffect(view = it) }
         service.sessionController.cancelPendingCloudAndOmission()
+        // 主线程即刻收起 ☁ 胶囊，不等后台 Rime 队列往返，消除点击迟滞感
+        service.candidateState.value = snapshot.copy(
+            cloudSuggestion = "",
+            cloudSuggestionInput = "",
+            cloudSuggestionAction = null,
+            cloudConfirmsTop = false,
+        )
         postRimeJob("cloud_select") {
             InputCommandOwner.requireOwner().requireCurrent(service.inputReadiness, service.uiState.value.inputSessionId)
             if (hasPendingCandidateCommit) return@postRimeJob
             val displayed = service.candidateState.value
-            if (displayed.inputText != snapshot.inputText || displayed.activeCloudSuggestion != suggestion) return@postRimeJob
+            if (displayed.inputText != snapshot.inputText || !displayed.isComposing) return@postRimeJob
             if (!service.rimeEngine.isCandidateRevisionCurrent(snapshot.engineRevision)) return@postRimeJob
             val action = snapshot.cloudSuggestionAction
             if (action != null && !action.isPluginCandidate && action.engineIndex >= 0) {

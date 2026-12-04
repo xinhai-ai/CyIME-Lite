@@ -1311,9 +1311,11 @@ fun KeyboardView(
             val predictionPending = predictionTransition?.collectAsStateWithLifecycle()?.value == true
             var previousBar by remember(state.inputSessionId) { mutableStateOf<CandidateBarState?>(null) }
             SideEffect {
-                if (candidateBarState is CandidateBarState.ChineseCandidates || candidateBarState is CandidateBarState.AssociationOnly) {
+                if (candidateBarState is CandidateBarState.AssociationOnly) {
                     previousBar = candidateBarState
-                } else if (candidateBarState is CandidateBarState.Idle && !predictionPending) {
+                } else if (candidateBarState is CandidateBarState.ChineseCandidates || !predictionPending) {
+                    // 打字候选上屏（ChineseCandidates -> Idle）必须首帧立即清掉预选框、拼音气泡与云端胶囊，
+                    // 绝不因后台等待联想推理而冻结滞留旧候选栏（仅连续联想之间保留过渡）。
                     previousBar = null
                 }
             }
