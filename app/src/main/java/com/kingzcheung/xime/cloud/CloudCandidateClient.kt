@@ -338,9 +338,12 @@ object CloudCandidateClient {
             }
         }
 
+        fun isAcceptable(text: String): Boolean =
+            text.isNotBlank() && (text in origByText || CloudPinyinNormalizer.isCleanGeneratedCandidate(text))
+
         when (response.mode) {
             CloudModelMode.TONGBIAN.id -> {
-                val topGen = response.generated.firstOrNull { it.isNotBlank() } ?: return null
+                val topGen = response.generated.firstOrNull { isAcceptable(it) } ?: return null
                 if (topGen == origCands.firstOrNull()) {
                     // 云端整句与本地首位一致：直接在首位标 ☁ 确认
                     addExisting(origCands[0], tag = "☁")
@@ -365,15 +368,17 @@ object CloudCandidateClient {
                 for (c in origCands) addExisting(c)
             }
             CloudModelMode.BOTH.id -> {
-                val best = response.best.ifBlank { response.generated.firstOrNull().orEmpty() }
-                if (best.isBlank()) return null
-                if (best == origCands[0]) {
+                // 优先采用通过质量守卫的 best；若被过滤（如通变编出中文混大写乱码），回退到知意重排/其他干净候选
+                val chosen = response.best.takeIf { isAcceptable(it) }
+                    ?: response.reranked.firstOrNull { isAcceptable(it) }
+                    ?: response.generated.firstOrNull { isAcceptable(it) }
+                    ?: return null
+                if (chosen == origCands[0]) {
                     addExisting(origCands[0], tag = "☁")
                 } else {
                     addExisting(origCands[0])
-                    addGenerated(best)
+                    addGenerated(chosen)
                 }
-                response.generated.firstOrNull()?.let { if (it != best && it != origCands[0]) addGenerated(it) }
                 for (c in response.reranked) addExisting(c)
                 for (c in origCands) addExisting(c)
             }

@@ -194,4 +194,105 @@ class CloudImeClientTest {
             CloudCandidateClient.setActiveWarmupForTest(null)
         }
     }
+
+    @Test
+    fun `normalizer expands double pinyin and downgrades jianpin or partial input to zhiyi`() {
+        // Double pinyin with Rime-expanded preedit -> full pinyin sent to Tongbian + Zhiyi
+        val dpExpanded = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "jntmtmqivfhc",
+            rawPreedit = "jin tian tian qi zhen hao",
+            isDoublePinyin = true,
+        )
+        assertNotNull(dpExpanded)
+        assertEquals("jintiantianqizhenhao", dpExpanded!!.pinyin)
+        assertEquals("jin tian tian qi zhen hao", dpExpanded.preedit)
+        assertEquals(CloudModelMode.BOTH, dpExpanded.effectiveMode)
+
+        // Double pinyin with raw preedit -> decoded via Flypy (Xiaohe) scheme
+        val xiaohe = com.kingzcheung.xime.settings.DoublePinyinScheme.FLYPY
+        val dpRaw = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "woxlxthc",
+            rawPreedit = "wo xl xt hc",
+            isDoublePinyin = true,
+            doublePinyinRawPreedit = true,
+            doublePinyinScheme = xiaohe,
+        )
+        assertNotNull(dpRaw)
+        assertEquals("woxiangxuehao", dpRaw!!.pinyin)
+        assertEquals(CloudModelMode.BOTH, dpRaw.effectiveMode)
+
+        // Jianpin -> downgraded to ZHIYI in BOTH mode, skipped in TONGBIAN mode
+        val jianpinBoth = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "jtwsqchg",
+            rawPreedit = "j t w s q c h g",
+            isDoublePinyin = false,
+        )
+        assertNotNull(jianpinBoth)
+        assertEquals(CloudModelMode.ZHIYI, jianpinBoth!!.effectiveMode)
+        assertNull(
+            CloudPinyinNormalizer.prepare(
+                requestedMode = CloudModelMode.TONGBIAN,
+                rawInput = "jtwsqchg",
+                rawPreedit = "j t w s q c h g",
+                isDoublePinyin = false,
+            )
+        )
+
+        // Dangling trailing consonant -> downgraded to ZHIYI
+        val partialBoth = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "shuruf",
+            rawPreedit = "shu ru f",
+            isDoublePinyin = false,
+        )
+        assertNotNull(partialBoth)
+        assertEquals(CloudModelMode.ZHIYI, partialBoth!!.effectiveMode)
+
+        // Legitimate CN/EN mixed full pinyin stays BOTH
+        val mixed = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "woxiangxuehaorust",
+            rawPreedit = "wo xiang xue hao rust",
+            isDoublePinyin = false,
+        )
+        assertNotNull(mixed)
+        assertEquals(CloudModelMode.BOTH, mixed!!.effectiveMode)
+    }
+
+    @Test
+    fun `quality guard rejects Chinese mixed with gibberish uppercase and falls back to clean reranked candidate`() {
+        assertFalse(CloudPinyinNormalizer.isCleanGeneratedCandidate("就能透明TMQIV复合层"))
+        assertFalse(CloudPinyinNormalizer.isCleanGeneratedCandidate("交通网SQC合规"))
+        assertFalse(CloudPinyinNormalizer.isCleanGeneratedCandidate("输入F"))
+        assertFalse(CloudPinyinNormalizer.isCleanGeneratedCandidate("下面则对于XRKL"))
+        assertFalse(CloudPinyinNormalizer.isCleanGeneratedCandidate("使用BOT后"))
+
+        assertTrue(CloudPinyinNormalizer.isCleanGeneratedCandidate("我想学好Rust"))
+        assertTrue(CloudPinyinNormalizer.isCleanGeneratedCandidate("用Python写一个脚本"))
+        assertTrue(CloudPinyinNormalizer.isCleanGeneratedCandidate("感觉使用both的输出质量很低"))
+        assertTrue(CloudPinyinNormalizer.isCleanGeneratedCandidate("写好了这个HTTP接口"))
+
+        // In BOTH mode, garbled `best` is rejected and falls back to clean Zhiyi reranked candidate
+        val base = CandidateState(
+            candidates = listOf("今天天气真好", "今天天起真好"),
+            candidateComments = listOf("", ""),
+            inputText = "jntmtmqivfhc",
+            isComposing = true,
+            engineRevision = 5L,
+        )
+        val badResp = CloudInferResponse(
+            ok = true,
+            mode = "both",
+            best = "就能透明TMQIV复合层",
+            generated = listOf("就能透明TMQIV复合层", "就能透明TMQIV防护层"),
+            reranked = listOf("就能透明TMQIV复合层", "今天天气真好"),
+        )
+        val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 5L, expectedInput = "jntmtmqivfhc", response = badResp)
+        assertNotNull(merged)
+        assertEquals(listOf("今天天气真好", "今天天起真好"), merged!!.candidates)
+        assertEquals(listOf("☁", ""), merged.candidateComments)
+    }
 }

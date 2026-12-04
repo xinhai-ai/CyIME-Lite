@@ -163,9 +163,34 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         val cloud = com.kingzcheung.xime.cloud.CloudImeConfig.load(service)
         if (!cloud.isActive) return
 
+        val ui = service.uiState.value
+        val isDoublePinyin = ui.inputProfile.scheme == InputScheme.DOUBLE_PINYIN
         val input = state.inputText
-        val minLen = if (cloud.mode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 3 else 5
-        if (input.length !in minLen..64 || !input.all { it in 'a'..'z' }) {
+        if (input.isEmpty() || input.length > 64 || !input.all { it in 'a'..'z' || (isDoublePinyin && it == ';') }) {
+            cloudJob?.cancel()
+            cloudJob = null
+            cloudActiveInput = ""
+            cloudCachedInput = ""
+            cloudCachedResponse = null
+            return
+        }
+
+        val rawPreeditEnabled = isDoublePinyin &&
+            SettingsPreferences.getPrefsPublic(service)
+                .getBoolean(com.kingzcheung.xime.settings.SpellingPatches.DOUBLE_PINYIN_RAW_PREEDIT_KEY, false)
+        val dpScheme = if (isDoublePinyin) {
+            com.kingzcheung.xime.settings.DoublePinyinSchemes.find(ui.currentSchemaId)
+        } else null
+        val prepared = com.kingzcheung.xime.cloud.CloudPinyinNormalizer.prepare(
+            requestedMode = cloud.mode,
+            rawInput = input,
+            rawPreedit = state.preeditText,
+            isDoublePinyin = isDoublePinyin,
+            doublePinyinRawPreedit = rawPreeditEnabled,
+            doublePinyinScheme = dpScheme,
+        )
+        val minLen = if (prepared?.effectiveMode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 3 else 5
+        if (prepared == null || prepared.pinyin.length !in minLen..64) {
             cloudJob?.cancel()
             cloudJob = null
             cloudActiveInput = ""
@@ -202,6 +227,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
         val expectedRev = state.engineRevision
         val preedit = state.preeditText
         val localCands = state.candidates.take(8)
+        val effectiveSettings = if (prepared.effectiveMode == cloud.mode) cloud else cloud.copy(mode = prepared.effectiveMode)
 
         cloudJob = service.serviceScope.launch(Dispatchers.Main.immediate) {
             kotlinx.coroutines.delay(cloud.debounceMs.toLong())
@@ -217,7 +243,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 service.inputCommands.hasPendingCommands
             ) return@launch
 
-            val contextBefore = if (cloud.sendContext && cloud.mode != com.kingzcheung.xime.cloud.CloudModelMode.TONGBIAN) {
+            val contextBefore = if (effectiveSettings.sendContext && effectiveSettings.mode != com.kingzcheung.xime.cloud.CloudModelMode.TONGBIAN) {
                 val raw = runCatching {
                     service.currentInputConnection?.getTextBeforeCursor(36, 0)?.toString()
                 }.getOrNull().orEmpty()
@@ -226,9 +252,9 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
 
             val resp = withContext(Dispatchers.IO) {
                 com.kingzcheung.xime.cloud.CloudCandidateClient.infer(
-                    settings = cloud,
-                    pinyin = input,
-                    preedit = preedit,
+                    settings = effectiveSettings,
+                    pinyin = prepared.pinyin,
+                    preedit = prepared.preedit,
                     contextBefore = contextBefore,
                     localCandidates = localCands,
                 )
