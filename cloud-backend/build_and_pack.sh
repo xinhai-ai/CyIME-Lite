@@ -47,15 +47,23 @@ download_tongbian() {
 }
 
 download_zhiyi() {
-  local target="$CACHE/zhiyi-feather-onnx"
+  local variant="${ZHIYI_VARIANT:-full}"
+  local target="$CACHE/zhiyi-onnx"
+  local tag="zhiyi-onnx-v1.0.0"
+  local part="zhiyi-onnx-v1.0.0.tar.gz.part1"
+  if [ "$variant" = "feather" ]; then
+    target="$CACHE/zhiyi-feather-onnx"
+    tag="zhiyi-feather-onnx-v1.0.0"
+    part="zhiyi-feather-onnx-v1.0.0.tar.gz.part1"
+  fi
   if [ ! -f "$target/laya.int8g.onnx" ]; then
-    echo "==> Downloading Zhiyi zhen-feather ONNX int8 (37.1 MB)..."
+    echo "==> Downloading Zhiyi ($tag)..."
     local tmp="$CACHE/zy_unpack"
     rm -rf "$tmp" && mkdir -p "$tmp"
-    curl -sSL "https://github.com/qingjian-team/qingjian-models/releases/download/zhiyi-feather-onnx-v1.0.0/zhiyi-feather-onnx-v1.0.0.tar.gz.part1" \
+    curl -sSL "https://github.com/qingjian-team/qingjian-models/releases/download/$tag/$part" \
       | tar -xz -C "$tmp"
     rm -rf "$target"
-    mv "$tmp/zhiyi-feather-onnx" "$target"
+    mv "$tmp"/* "$target"
     rm -rf "$tmp"
   fi
   local ort="$CACHE/libonnxruntime.so"
@@ -93,7 +101,11 @@ if [ "$MODE" = "tongbian" ] || [ "$MODE" = "both" ]; then
   cp "$CACHE/hanzhang-tongbian-small.qjm" "$STAGE/models/hanzhang-tongbian-small.qjm"
 fi
 if [ "$MODE" = "zhiyi" ] || [ "$MODE" = "both" ]; then
-  cp -r "$CACHE/zhiyi-feather-onnx" "$STAGE/models/zhiyi-feather-onnx"
+  if [ "${ZHIYI_VARIANT:-full}" = "feather" ]; then
+    cp -r "$CACHE/zhiyi-feather-onnx" "$STAGE/models/zhiyi-feather-onnx"
+  else
+    cp -r "$CACHE/zhiyi-onnx" "$STAGE/models/zhiyi-onnx"
+  fi
   cp "$CACHE/libonnxruntime.so" "$STAGE/libonnxruntime.so"
 fi
 

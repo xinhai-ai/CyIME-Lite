@@ -154,7 +154,9 @@ std::string handle_request(const std::string& req_str) {
     if (mode == "zhiyi" || mode == "both") {
         if (!ensure_zhiyi(err)) return json_error(err);
 
-        // Build candidate pool: in "both" mode, prepend top Tongbian outputs to local candidates
+        // Build candidate pool: in "both" mode, include only Tongbian's #1 generated sentence
+        // (do NOT inject Tongbian's weaker runner-ups like generated[1] to pollute reranking)
+        // plus local Rime candidates.
         std::vector<std::string> pool;
         auto push_unique = [&](const std::string& s) {
             if (s.empty()) return;
@@ -163,12 +165,12 @@ std::string handle_request(const std::string& req_str) {
             }
             pool.push_back(s);
         };
-        if (mode == "both") {
-            for (size_t i = 0; i < generated.size() && i < 2; ++i) push_unique(generated[i]);
+        if (mode == "both" && !generated.empty()) {
+            push_unique(generated[0]);
         }
         for (const auto& c : input_cands) {
             push_unique(c);
-            if (pool.size() >= 10) break;
+            if (pool.size() >= 8) break;
         }
 
         if (pool.size() >= 2 && !pinyin.empty()) {
@@ -179,22 +181,47 @@ std::string handle_request(const std::string& req_str) {
                 typed = state().zhiyi.letter_units(pinyin);
             }
             if (!typed.empty()) {
-                std::vector<float> raw_scores;
-                if (!state().zhiyi.score(context, typed, pool, raw_scores, err)) {
+                std::vector<float> zy_scores;
+                if (!state().zhiyi.score(context, typed, pool, zy_scores, err)) {
                     if (mode == "zhiyi") return json_error(err);
                 } else {
+                    std::vector<float> final_scores = zy_scores;
+
+                    // In "both" mode, fuse Tongbian's teacher-forced P2C log-prob with Zhiyi's
+                    // context-aware logit instead of letting Zhiyi blindly overwrite Tongbian + Rime.
+                    if (mode == "both") {
+                        std::vector<float> tb_scores;
+                        if (state().tongbian.score_p2c(pinyin, pool, tb_scores) &&
+                            tb_scores.size() == pool.size()) {
+                            float max_tb = *std::max_element(tb_scores.begin(), tb_scores.end());
+                            float max_zy = *std::max_element(zy_scores.begin(), zy_scores.end());
+                            // Context- & length-aware weighting:
+                            // - Mixed CN/EN or typo (!aligned_clean): trust Tongbian P2C strongly
+                            // - Short words (<=3 syllables) with context: Zhiyi excels at homophone disambiguation
+                            // - Long sentences (>=4 syllables): keep Zhiyi at Qingjian-style 0.35 weight so
+                            //   Tongbian + Rime consensus holds while Zhiyi still rescues big errors
+                            const float zy_w = !aligned_clean ? 0.25f
+                                : (syls.size() <= 3 ? (!context.empty() ? 0.65f : 0.45f) : 0.35f);
+                            const std::string rime_top = input_cands.empty() ? "" : input_cands[0];
+                            for (size_t i = 0; i < pool.size(); ++i) {
+                                float tb_rel = tb_scores[i] - max_tb;
+                                float zy_rel = zy_scores[i] - max_zy;
+                                float rime_prior = (aligned_clean && !rime_top.empty() && pool[i] == rime_top) ? 0.30f : 0.0f;
+                                final_scores[i] = tb_rel + zy_w * zy_rel + rime_prior;
+                            }
+                        }
+                    }
+
                     std::vector<size_t> order(pool.size());
                     for (size_t i = 0; i < pool.size(); ++i) order[i] = i;
                     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-                        return raw_scores[a] > raw_scores[b];
+                        return final_scores[a] > final_scores[b];
                     });
                     for (size_t idx : order) {
                         reranked.push_back(pool[idx]);
-                        scores.push_back(raw_scores[idx]);
+                        scores.push_back(final_scores[idx]);
                     }
-                    // When input didn't align to clean pinyin (e.g. mixed CN/EN like "woxiangxuehaorust"
-                    // or heavy typo), prefer Tongbian's generated sentence as `best` in `both` mode.
-                    if (!reranked.empty() && (mode == "zhiyi" || aligned_clean || best.empty())) {
+                    if (!reranked.empty()) {
                         best = reranked[0];
                     }
                 }

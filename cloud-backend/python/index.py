@@ -25,10 +25,15 @@ _TONGBIAN = os.environ.get(
     "TONGBIAN_MODEL",
     os.path.join(_BASE, "models", "hanzhang-tongbian-small.qjm"),
 )
-_ZHIYI_DIR = os.environ.get(
-    "ZHIYI_DIR",
-    os.path.join(_BASE, "models", "zhiyi-feather-onnx"),
-)
+def _default_zhiyi_dir():
+    for name in ("zhiyi-onnx", "zhiyi-feather-onnx"):
+        p = os.path.join(_BASE, "models", name)
+        if os.path.isdir(p):
+            return p
+    return os.path.join(_BASE, "models", "zhiyi-onnx")
+
+
+_ZHIYI_DIR = os.environ.get("ZHIYI_DIR", _default_zhiyi_dir())
 _ORT_LIB = os.environ.get(
     "ORT_LIB",
     os.path.join(_BASE, "libonnxruntime.so"),

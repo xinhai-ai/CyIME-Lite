@@ -686,7 +686,135 @@ public:
         return results;
     }
 
+    // Teacher-forced P2C log-probability scoring matching Qingjian CharScorer::score_p2c:
+    // Prefix: [EOS] + encode(keys) + [sep]; accumulates sum of log P(cand[i] | prefix, cand[0..i-1]).
+    // Shares a single prefix prefill and batches all candidates per character step (~6 ms for 8 cands).
+    bool score_p2c(
+        const std::string& keys,
+        const std::vector<std::string>& candidates,
+        std::vector<float>& out_scores) const {
+        out_scores.clear();
+        if (!loaded_ || keys.empty() || candidates.empty()) return false;
+
+        std::vector<uint32_t> prefix;
+        prefix.reserve(keys.size() + 2);
+        prefix.push_back(EOS);
+        encode_chars(keys, prefix);
+        prefix.push_back(static_cast<uint32_t>(sep_id_));
+        if (static_cast<int>(prefix.size()) >= context_) return false;
+
+        int max_cand_len = 0;
+        std::vector<std::vector<uint32_t>> cand_ids(candidates.size());
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            encode_chars(candidates[i], cand_ids[i]);
+            int avail = context_ - static_cast<int>(prefix.size());
+            if (static_cast<int>(cand_ids[i].size()) > avail) {
+                cand_ids[i].resize(static_cast<size_t>(avail));
+            }
+            if (static_cast<int>(cand_ids[i].size()) > max_cand_len) {
+                max_cand_len = static_cast<int>(cand_ids[i].size());
+            }
+        }
+        if (max_cand_len <= 0) return false;
+
+        const int prefix_len = static_cast<int>(prefix.size());
+        const int max_seq = prefix_len + max_cand_len;
+        const size_t cache_floats = static_cast<size_t>(n_layer_) * max_seq * n_embd_;
+
+        std::vector<float> base_k(cache_floats, 0.0f);
+        std::vector<float> base_v(cache_floats, 0.0f);
+        std::vector<float> first_logits(vocab_size_);
+        forward_prefill(prefix, max_seq, base_k, base_v, first_logits.data());
+
+        auto log_prob_of = [&](const float* row, uint32_t tok) -> float {
+            float max_v = -std::numeric_limits<float>::infinity();
+            for (int j = 0; j < vocab_size_; ++j) {
+                if (row[j] > max_v) max_v = row[j];
+            }
+            double sum_exp = 0.0;
+            for (int j = 0; j < vocab_size_; ++j) sum_exp += std::exp(static_cast<double>(row[j] - max_v));
+            double lse = static_cast<double>(max_v) + std::log(sum_exp);
+            return static_cast<float>(static_cast<double>(row[tok]) - lse);
+        };
+
+        const size_t N = candidates.size();
+        out_scores.assign(N, -1e9f);
+        std::vector<int> active;
+        active.reserve(N);
+        for (size_t i = 0; i < N; ++i) {
+            if (cand_ids[i].empty()) continue;
+            out_scores[i] = log_prob_of(first_logits.data(), cand_ids[i][0]);
+            active.push_back(static_cast<int>(i));
+        }
+        if (active.empty()) return true;
+
+        std::vector<std::vector<float>> k_cache(active.size(), std::vector<float>(cache_floats, 0.0f));
+        std::vector<std::vector<float>> v_cache(active.size(), std::vector<float>(cache_floats, 0.0f));
+        size_t prefix_row_bytes = static_cast<size_t>(prefix_len) * n_embd_ * sizeof(float);
+        for (size_t b = 0; b < active.size(); ++b) {
+            for (int l = 0; l < n_layer_; ++l) {
+                size_t off = static_cast<size_t>(l) * max_seq * n_embd_;
+                std::memcpy(k_cache[b].data() + off, base_k.data() + off, prefix_row_bytes);
+                std::memcpy(v_cache[b].data() + off, base_v.data() + off, prefix_row_bytes);
+            }
+        }
+
+        std::vector<float> step_logits;
+        // Run up to `max_cand_len` steps so every candidate also accumulates log P(EOS | prefix, cand),
+        // properly penalizing short partial-prefix candidates (e.g. "感觉使用" for a 15-char sentence).
+        for (int step = 0; step < max_cand_len; ++step) {
+            std::vector<int> next_active;
+            std::vector<uint32_t> step_tokens;
+            std::vector<size_t> keep_slots;
+            next_active.reserve(active.size());
+            step_tokens.reserve(active.size());
+            keep_slots.reserve(active.size());
+            for (size_t b = 0; b < active.size(); ++b) {
+                int ci = active[b];
+                if (step < static_cast<int>(cand_ids[ci].size())) {
+                    next_active.push_back(ci);
+                    step_tokens.push_back(cand_ids[ci][step]);
+                    keep_slots.push_back(b);
+                }
+            }
+            if (next_active.empty()) break;
+            if (next_active.size() != active.size()) {
+                for (size_t nb = 0; nb < keep_slots.size(); ++nb) {
+                    if (nb != keep_slots[nb]) {
+                        k_cache[nb].swap(k_cache[keep_slots[nb]]);
+                        v_cache[nb].swap(v_cache[keep_slots[nb]]);
+                    }
+                }
+                k_cache.resize(next_active.size());
+                v_cache.resize(next_active.size());
+                active.swap(next_active);
+            }
+
+            step_logits.resize(active.size() * vocab_size_);
+            forward_step_batch(step_tokens, prefix_len + step, max_seq, k_cache, v_cache, step_logits.data());
+            for (size_t b = 0; b < active.size(); ++b) {
+                int ci = active[b];
+                uint32_t target = (step + 1 < static_cast<int>(cand_ids[ci].size()))
+                    ? cand_ids[ci][step + 1]
+                    : EOS;
+                out_scores[ci] += log_prob_of(step_logits.data() + b * vocab_size_, target);
+            }
+        }
+        return true;
+    }
+
 private:
+    void encode_chars(const std::string& text, std::vector<uint32_t>& out) const {
+        size_t pos = 0;
+        while (pos < text.size()) {
+            uint32_t cp = 0;
+            size_t adv = decode_utf8(text.data() + pos, text.size() - pos, cp);
+            if (adv == 0) { ++pos; continue; }
+            pos += adv;
+            auto it = char_to_id_.find(cp);
+            out.push_back(it == char_to_id_.end() ? UNK : it->second);
+        }
+    }
     static constexpr uint32_t UNK = 1;
     static constexpr uint32_t EOS = 2;
 
