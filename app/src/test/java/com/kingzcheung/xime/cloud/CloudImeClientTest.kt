@@ -54,7 +54,7 @@ class CloudImeClientTest {
     }
 
     @Test
-    fun `mergeIntoState inserts Tongbian sentence at slot 2 with plugin action and rejects stale revisions`() {
+    fun `mergeIntoState places Tongbian sentence in dedicated cloud slot without shifting local candidates`() {
         val base = CandidateState(
             candidates = listOf("我想学好如斯", "我想学好入司"),
             candidateComments = listOf("", ""),
@@ -75,26 +75,31 @@ class CloudImeClientTest {
         val afterOmission = base.copy(engineRevision = 11L)
         val mergedAfterOmission = CloudCandidateClient.mergeIntoState(afterOmission, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = resp)
         assertNotNull(mergedAfterOmission)
-        assertEquals("我想学好Rust", mergedAfterOmission!!.candidates[1])
-        assertEquals("☁", mergedAfterOmission.candidateComments[1])
-        // Fresh revision accepted: keeps slot 0 intact, inserts cloud candidate at slot 1
+        assertEquals(base.candidates, mergedAfterOmission!!.candidates)
+        assertEquals("我想学好Rust", mergedAfterOmission.activeCloudSuggestion)
+        assertEquals(CandidateAction.plugin("我想学好Rust"), mergedAfterOmission.cloudSuggestionAction)
+        // Fresh revision accepted: local candidates NEVER move, dedicated cloudSuggestion slot holds result
         val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = resp)
         assertNotNull(merged)
-        assertEquals(listOf("我想学好如斯", "我想学好Rust", "我想学好入司"), merged!!.candidates)
-        assertEquals(listOf("", "☁", ""), merged.candidateComments)
-        assertEquals(CandidateAction.engine(0), merged.candidateActions[0])
-        assertEquals(CandidateAction.plugin("我想学好Rust"), merged.candidateActions[1])
-        assertEquals(CandidateAction.engine(1), merged.candidateActions[2])
+        assertEquals(listOf("我想学好如斯", "我想学好入司"), merged!!.candidates)
+        assertEquals(listOf("", ""), merged.candidateComments)
+        assertEquals("我想学好Rust", merged.activeCloudSuggestion)
+        assertEquals(CandidateAction.plugin("我想学好Rust"), merged.cloudSuggestionAction)
+        // Auto-invalidates immediately if inputText changes or composing ends
+        assertEquals("", merged.copy(inputText = "woxiang").activeCloudSuggestion)
+        assertEquals("", merged.copy(isComposing = false).activeCloudSuggestion)
 
-        // When cloud agrees with slot 0, tags slot 0 with ☁
+        // When cloud agrees with slot 0, confirms top silently with zero shift and no redundant pill
         val agreedResp = CloudInferResponse(ok = true, mode = "both", best = "我想学好如斯", generated = listOf("我想学好如斯"))
         val mergedAgreed = CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = agreedResp)
         assertNotNull(mergedAgreed)
-        assertEquals(listOf("☁", ""), mergedAgreed!!.candidateComments)
+        assertEquals(base.candidates, mergedAgreed!!.candidates)
+        assertEquals("", mergedAgreed.activeCloudSuggestion)
+        assertTrue(mergedAgreed.activeCloudConfirmsTop)
     }
 
     @Test
-    fun `mergeIntoState reorders Zhiyi candidates while preserving original engine indices`() {
+    fun `mergeIntoState exposes Zhiyi choice in dedicated cloud slot with original engine index`() {
         val base = CandidateState(
             candidates = listOf("借口", "街口", "接口"),
             candidateComments = listOf("", "", ""),
@@ -107,13 +112,20 @@ class CloudImeClientTest {
             mode = "zhiyi",
             best = "接口",
             reranked = listOf("接口", "借口", "街口"),
+            confidence = 0.65,
         )
         val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 7L, expectedInput = "jiekou", response = resp)
         assertNotNull(merged)
-        assertEquals(listOf("借口", "接口", "街口"), merged!!.candidates)
-        assertEquals(listOf("", "☁", ""), merged.candidateComments)
-        assertEquals(listOf(CandidateAction.engine(0), CandidateAction.engine(2), CandidateAction.engine(1)), merged.candidateActions)
-        assertFalse(merged.candidateActions[1].isPluginCandidate)
+        // Local candidate #1, #2, #3 NEVER shift!
+        assertEquals(listOf("借口", "街口", "接口"), merged!!.candidates)
+        assertEquals("接口", merged.activeCloudSuggestion)
+        // Clicking cloud slot reuses Rime engine index 2 so Rime also learns the choice
+        assertEquals(CandidateAction.engine(2), merged.cloudSuggestionAction)
+        assertFalse(merged.cloudSuggestionAction!!.isPluginCandidate)
+
+        // Low-confidence near-tie does not spam the cloud pill
+        val tieResp = resp.copy(confidence = 0.02)
+        assertNull(CloudCandidateClient.mergeIntoState(base, expectedRevision = 7L, expectedInput = "jiekou", response = tieResp))
     }
 
     @Test
@@ -293,7 +305,59 @@ class CloudImeClientTest {
         val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 5L, expectedInput = "jntmtmqivfhc", response = badResp)
         assertNotNull(merged)
         assertEquals(listOf("今天天气真好", "今天天起真好"), merged!!.candidates)
-        assertEquals(listOf("☁", ""), merged.candidateComments)
+        assertEquals("", merged.activeCloudSuggestion)
+        assertTrue(merged.activeCloudConfirmsTop)
+    }
+
+    @Test
+    fun `normalizer routes short words to fast zhiyi and keeps long single typo in both`() {
+        // Short 3-letter word in BOTH -> fast ZHIYI path for context disambiguation
+        val shortWord = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "bao",
+            rawPreedit = "bao",
+            isDoublePinyin = false,
+        )
+        assertNotNull(shortWord)
+        assertEquals(CloudModelMode.ZHIYI, shortWord!!.effectiveMode)
+
+        // Long input (>= 7 letters) with single trailing typo keeps BOTH for Tongbian sentence correction
+        val longTypo = CloudPinyinNormalizer.prepare(
+            requestedMode = CloudModelMode.BOTH,
+            rawInput = "woxiangq",
+            rawPreedit = "wo xiang q",
+            isDoublePinyin = false,
+        )
+        assertNotNull(longTypo)
+        assertEquals(CloudModelMode.BOTH, longTypo!!.effectiveMode)
+    }
+
+    @Test
+    fun `personal feedback tracker detects quick backspace-and-retype corrections`() {
+        val tracker = PersonalFeedbackTracker(rejectWindowMs = 6_000L, retypeWindowMs = 8_000L)
+        val ev1 = tracker.onCommit("jiekou", "借口", "调用这个", "local", nowMs = 1_000L)
+        assertEquals(1, ev1.size)
+        assertTrue(ev1[0] is PersonalFeedbackTracker.FeedbackEvent.Select)
+
+        // User immediately deletes the 2-char wrong word
+        tracker.onBodyBackspace(nowMs = 2_000L)
+        tracker.onBodyBackspace(nowMs = 2_200L)
+
+        // User retypes and picks "接口"
+        val ev2 = tracker.onCommit("jiekou", "接口", "调用这个", "cloud", nowMs = 3_500L)
+        assertEquals(2, ev2.size)
+        val corr = ev2[0] as PersonalFeedbackTracker.FeedbackEvent.Correct
+        assertEquals("jiekou", corr.wrongPinyin)
+        assertEquals("借口", corr.wrongText)
+        assertEquals("接口", corr.rightText)
+        assertEquals("调用这个", corr.context)
+
+        // Late backspace (> 6s) does NOT trigger false correction
+        tracker.onBodyBackspace(nowMs = 15_000L)
+        tracker.onBodyBackspace(nowMs = 15_100L)
+        val ev3 = tracker.onCommit("nihao", "你好", "", "local", nowMs = 16_000L)
+        assertEquals(1, ev3.size)
+        assertTrue(ev3[0] is PersonalFeedbackTracker.FeedbackEvent.Select)
     }
 
     @Test

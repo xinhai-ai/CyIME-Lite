@@ -1,5 +1,6 @@
 #include "cyime_cloud.h"
 #include "json_min.h"
+#include "personal_learning.h"
 #include "tongbian.h"
 #include "zhiyi.h"
 
@@ -26,6 +27,8 @@ struct EngineState {
 
     std::mutex zy_mu;
     cyime_cloud::ZhiyiEngine zhiyi;
+
+    cyime_cloud::PersonalLearningStore personal;
 };
 
 EngineState& state() {
@@ -110,6 +113,34 @@ std::string handle_request(const std::string& req_str) {
         return "{" + id_pfx + "\"ok\":true,\"op\":\"ping\",\"elapsed_ms\":" + std::to_string(elapsed_ms()) + "}";
     }
 
+    if (op == "stats") {
+        return "{" + id_pfx + "\"ok\":true,\"op\":\"stats\",\"personal\":" + state().personal.stats_json() +
+               ",\"elapsed_ms\":" + std::to_string(elapsed_ms()) + "}";
+    }
+
+    if (op == "feedback") {
+        std::string kind = req.get_str("kind");
+        if (kind == "select") {
+            state().personal.record_select(
+                req.get_str("pinyin"),
+                req.get_str("text"),
+                req.get_str("context"));
+            return "{" + id_pfx + "\"ok\":true,\"op\":\"feedback\",\"kind\":\"select\",\"elapsed_ms\":" +
+                   std::to_string(elapsed_ms()) + "}";
+        }
+        if (kind == "correct") {
+            state().personal.record_correct(
+                req.get_str("wrong_pinyin"),
+                req.get_str("wrong_text"),
+                req.get_str("right_pinyin"),
+                req.get_str("right_text"),
+                req.get_str("context"));
+            return "{" + id_pfx + "\"ok\":true,\"op\":\"feedback\",\"kind\":\"correct\",\"elapsed_ms\":" +
+                   std::to_string(elapsed_ms()) + "}";
+        }
+        return json_error("unknown feedback kind: " + kind, id_pfx);
+    }
+
     if (op == "warmup") {
         std::vector<std::string> loaded;
         std::string err;
@@ -138,6 +169,7 @@ std::string handle_request(const std::string& req_str) {
     std::string pinyin = req.get_str("pinyin");
     std::string preedit = req.get_str("preedit");
     std::string context = req.get_str("context");
+    std::string context_after = req.get_str("context_after");
     int beam = static_cast<int>(req.get_int("beam", 3));
     int max_chars = static_cast<int>(req.get_int("max_chars", 0));
 
@@ -152,7 +184,11 @@ std::string handle_request(const std::string& req_str) {
     std::vector<std::string> reranked;
     std::vector<float> scores;
     std::string best;
+    float confidence = 1.0f;
     std::string err;
+
+    const auto ctx_entities = cyime_cloud::extract_context_entities(context, context_after);
+    const auto learned_typos = state().personal.typo_candidates(pinyin, 2);
 
     // 1. Run Hanzhang Tongbian when mode is "tongbian" or "both"
     if (mode == "tongbian" || mode == "both") {
@@ -167,9 +203,8 @@ std::string handle_request(const std::string& req_str) {
     if (mode == "zhiyi" || mode == "both") {
         if (!ensure_zhiyi(err)) return json_error(err, id_pfx);
 
-        // Build candidate pool: in "both" mode, include only Tongbian's #1 generated sentence
-        // (do NOT inject Tongbian's weaker runner-ups like generated[1] to pollute reranking)
-        // plus local Rime candidates.
+        // Build candidate pool: Tongbian's #1 generated sentence + learned personal typo corrections +
+        // up to 12 local Rime candidates so deep context-appropriate homophones can be rescued.
         std::vector<std::string> pool;
         auto push_unique = [&](const std::string& s) {
             if (s.empty()) return;
@@ -181,9 +216,12 @@ std::string handle_request(const std::string& req_str) {
         if (mode == "both" && !generated.empty()) {
             push_unique(generated[0]);
         }
+        for (const auto& t : learned_typos) {
+            push_unique(t);
+        }
         for (const auto& c : input_cands) {
             push_unique(c);
-            if (pool.size() >= 8) break;
+            if (pool.size() >= 12) break;
         }
 
         if (pool.size() >= 2 && !pinyin.empty()) {
@@ -199,30 +237,45 @@ std::string handle_request(const std::string& req_str) {
                     if (mode == "zhiyi") return json_error(err, id_pfx);
                 } else {
                     std::vector<float> final_scores = zy_scores;
+                    const bool has_ctx = !context.empty() || !context_after.empty();
+                    const std::string rime_top = input_cands.empty() ? "" : input_cands[0];
 
                     // In "both" mode, fuse Tongbian's teacher-forced P2C log-prob with Zhiyi's
-                    // context-aware logit instead of letting Zhiyi blindly overwrite Tongbian + Rime.
+                    // context-aware logit, with stronger context weighting when context is present.
                     if (mode == "both") {
                         std::vector<float> tb_scores;
                         if (state().tongbian.score_p2c(pinyin, pool, tb_scores) &&
                             tb_scores.size() == pool.size()) {
                             float max_tb = *std::max_element(tb_scores.begin(), tb_scores.end());
                             float max_zy = *std::max_element(zy_scores.begin(), zy_scores.end());
-                            // Context- & length-aware weighting:
-                            // - Mixed CN/EN or typo (!aligned_clean): trust Tongbian P2C strongly
-                            // - Short words (<=3 syllables) with context: Zhiyi excels at homophone disambiguation
-                            // - Long sentences (>=4 syllables): keep Zhiyi at Qingjian-style 0.35 weight so
-                            //   Tongbian + Rime consensus holds while Zhiyi still rescues big errors
-                            const float zy_w = !aligned_clean ? 0.25f
-                                : (syls.size() <= 3 ? (!context.empty() ? 0.65f : 0.45f) : 0.35f);
-                            const std::string rime_top = input_cands.empty() ? "" : input_cands[0];
+                            // Normalize Zhiyi weight by syllable length since Zhiyi's raw logit spread
+                            // scales up on multi-syllable sentences relative to Tongbian P2C log-prob.
+                            const float zy_w = !aligned_clean
+                                ? (has_ctx ? 0.25f : 0.20f)
+                                : (syls.size() <= 3
+                                       ? (has_ctx ? 0.85f : 0.45f)
+                                       : (has_ctx ? 0.20f : 0.22f));
+                            const float rime_prior_w = !aligned_clean ? 0.0f
+                                : (syls.size() <= 3 ? (has_ctx ? 0.15f : 0.25f) : 0.10f);
                             for (size_t i = 0; i < pool.size(); ++i) {
                                 float tb_rel = tb_scores[i] - max_tb;
                                 float zy_rel = zy_scores[i] - max_zy;
-                                float rime_prior = (aligned_clean && !rime_top.empty() && pool[i] == rime_top) ? 0.30f : 0.0f;
+                                float rime_prior = (!rime_top.empty() && pool[i] == rime_top) ? rime_prior_w : 0.0f;
                                 final_scores[i] = tb_rel + zy_w * zy_rel + rime_prior;
                             }
                         }
+                    } else {
+                        // Pure Zhiyi mode: normalize logits relative to max so personal/entity bonuses are well-calibrated.
+                        float max_zy = *std::max_element(zy_scores.begin(), zy_scores.end());
+                        for (size_t i = 0; i < pool.size(); ++i) {
+                            final_scores[i] = zy_scores[i] - max_zy;
+                        }
+                    }
+
+                    // Layer context entity/topic boost + personal learning (selection / backspace-correction / collocations).
+                    for (size_t i = 0; i < pool.size(); ++i) {
+                        final_scores[i] += cyime_cloud::context_entity_bonus(pool[i], ctx_entities);
+                        final_scores[i] += state().personal.score_bonus(pinyin, pool[i], context);
                     }
 
                     std::vector<size_t> order(pool.size());
@@ -236,6 +289,21 @@ std::string handle_request(const std::string& req_str) {
                     }
                     if (!reranked.empty()) {
                         best = reranked[0];
+                        // Compute score margin over local Rime's #1 so client can suppress noisy tie flips.
+                        if (!rime_top.empty() && best != rime_top) {
+                            bool found_rime_top = false;
+                            float rime_top_score = scores[0];
+                            for (size_t i = 0; i < reranked.size(); ++i) {
+                                if (reranked[i] == rime_top) {
+                                    rime_top_score = scores[i];
+                                    found_rime_top = true;
+                                    break;
+                                }
+                            }
+                            confidence = found_rime_top ? std::max(0.0f, scores[0] - rime_top_score) : 1.0f;
+                        } else {
+                            confidence = 1.0f;
+                        }
                     }
                 }
             }
@@ -246,9 +314,13 @@ std::string handle_request(const std::string& req_str) {
         }
     }
 
+    char conf_buf[32];
+    std::snprintf(conf_buf, sizeof(conf_buf), "%.4f", confidence);
     std::ostringstream oss;
     oss << "{" << id_pfx << "\"ok\":true,\"mode\":" << cyime_json::quote(mode)
-        << ",\"best\":" << cyime_json::quote(best) << ",\"generated\":[";
+        << ",\"best\":" << cyime_json::quote(best)
+        << ",\"confidence\":" << conf_buf
+        << ",\"generated\":[";
     for (size_t i = 0; i < generated.size(); ++i) {
         if (i > 0) oss << ",";
         oss << cyime_json::quote(generated[i]);
@@ -283,6 +355,9 @@ int cyime_cloud_init(
     st.zhiyi_dir = zhiyi_dir ? zhiyi_dir : "";
     st.ort_path = ort_lib_path ? ort_lib_path : "";
     st.threads = threads;
+    const char* db_env = std::getenv("PERSONAL_DB_PATH");
+    std::string db_path = (db_env && *db_env) ? std::string(db_env) : "/var/lib/cyime-cloud/personal_learning.tsv";
+    st.personal.load(db_path);
     return 0;
 }
 

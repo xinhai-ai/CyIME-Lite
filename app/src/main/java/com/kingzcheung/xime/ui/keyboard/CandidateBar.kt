@@ -192,6 +192,7 @@ internal fun sentenceCandidateText(text: String, index: Int, drag: IntRange?,
 
 data class CandidateBarCallbacks(
     val onCandidateSelect: (Int) -> Unit,
+    val onCloudSuggestionSelect: (() -> Unit)? = null,
     val onVisibleCandidatesChanged: ((List<String>) -> Unit)? = null,
     val onVisibleAssociationsChanged: ((List<String>) -> Unit)? = null,
     val onLogoClick: (() -> Unit)? = null,
@@ -533,6 +534,10 @@ fun CandidateBar(
     // 只有主候选栏有这一行（键盘按 [LocalPreeditStripRow] 留出高度）；高度按真实 dp 算，候选栏放大时要除掉放大倍数。
     val stripRowHeight = LocalPreeditStripRow.current / LocalCandidateBarScale.current
     val stripInRow = stripRowHeight > 0.dp && previewPrefs.preeditStyle == SettingsPreferences.PREEDIT_STYLE_STRIP
+    // 云端独立推荐词：固定在候选栏上方（整行拼音右侧或独立浮窗胶囊），永不改动本地候选 1/2/3 位的横向坐标。
+    val cloudSuggestion = (state as? CandidateBarState.ChineseCandidates)?.cloudSuggestion.orEmpty()
+        .takeIf { inlinePreeditEditor == null }
+        .orEmpty()
     // 「拼音显示声调」（11-20）：按高亮候选的读音给拼音标调，只改这里画出来的字，上屏和编辑还是原来的字母。
     val toneData = LocalPreeditToneData.current
     val toneCandidate = (state as? CandidateBarState.ChineseCandidates)?.let { it.candidates.getOrNull(it.highlightIndex) }
@@ -564,11 +569,33 @@ fun CandidateBar(
     if (stripRowHeight > 0.dp) {
         // 留着的这一行一直在（不是打字时才有），免得每打一个词键盘和应用就上下跳一次；没在打字时是空的一截键盘。
         Box(Modifier.fillMaxWidth().height(stripRowHeight).glassTextHalo(textSurface?.halo).testTag("preedit-strip-row")) {
-            if (stripInRow && pinyinTabMode) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalPreeditToneText provides toneText) {
-                    val (label, corrected) = preeditLineLabel(state, preeditText, protectedVisuals.textColor, protectedVisuals.accentColor)
-                    PreeditStripRow(LocalPreeditToneText.current?.let { label.withSameLengthText(it) } ?: label,
-                        protectedVisuals.textColor, previewPrefs.preeditAlign, horizontalPadding + 8.dp, onEditPreedit, corrected)
+            if (stripInRow && (pinyinTabMode || cloudSuggestion.isNotEmpty())) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (pinyinTabMode) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            androidx.compose.runtime.CompositionLocalProvider(LocalPreeditToneText provides toneText) {
+                                val (label, corrected) = preeditLineLabel(state, preeditText, protectedVisuals.textColor, protectedVisuals.accentColor)
+                                PreeditStripRow(LocalPreeditToneText.current?.let { label.withSameLengthText(it) } ?: label,
+                                    protectedVisuals.textColor, previewPrefs.preeditAlign, horizontalPadding + 8.dp, onEditPreedit, corrected)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (cloudSuggestion.isNotEmpty()) {
+                        CloudSuggestionChip(
+                            text = cloudSuggestion,
+                            visuals = protectedVisuals,
+                            surfaceColor = preeditTabColor(themeSurface),
+                            onClick = { callbacks.onCloudSuggestionSelect?.invoke() },
+                            modifier = Modifier
+                                .padding(end = horizontalPadding + 4.dp)
+                                .widthIn(max = with(LocalDensity.current) { (barWidthPx * 0.56f).toDp() }.coerceAtLeast(120.dp)),
+                        )
+                    }
                 }
             }
         }
@@ -586,9 +613,11 @@ fun CandidateBar(
     ) {
         androidx.compose.runtime.CompositionLocalProvider(LocalPreeditToneText provides toneText) {
             // 气泡：默认；选了小签但悬浮键盘转了角度时也用气泡（「候选栏左侧」11-20 他要求去掉）。
+            val hasFloatingCloud = !stripInRow && cloudSuggestion.isNotEmpty()
             PreeditBubbleHost(showPreedit && (!previewPrefs.preeditOnTopLine || tabRotated)) { hidden ->
                 PreeditPreview(preeditText, protectedVisuals, onEditPreedit,
-                    floatingPreeditColor(themeSurface, visuals.preeditBackgroundColor), hidden, previewPrefs.preeditAlign)
+                    floatingPreeditColor(themeSurface, visuals.preeditBackgroundColor), hidden, previewPrefs.preeditAlign,
+                    maxWidthFraction = if (hasFloatingCloud) 0.44f else 1f)
             }
             // 整行排进了上面那一行时不再另弹小窗。
             PreeditBubbleHost(pinyinTabMode && !stripInRow) { hidden ->
@@ -598,7 +627,20 @@ fun CandidateBar(
                 val (tabLabel, corrected) = preeditLineLabel(state, preeditText, tabText, protectedVisuals.accentColor)
                 PreeditTab(LocalPreeditToneText.current?.let { tabLabel.withSameLengthText(it) } ?: tabLabel,
                     tabText, tabColor, previewPrefs.preeditStyle, previewPrefs.preeditAlign, horizontalPadding, cardTopCorner,
-                    with(LocalDensity.current) { barWidthPx.toDp() }, onEditPreedit, hidden, corrected)
+                    with(LocalDensity.current) { barWidthPx.toDp() }, onEditPreedit, hidden, corrected,
+                    maxWidthFraction = if (hasFloatingCloud) 0.44f else 1f)
+            }
+            // 独立云端 ☁ 推荐胶囊（非整行模式）：悬浮于候选栏正上方另一侧，零重叠、零移位、一键上屏。
+            PreeditBubbleHost(hasFloatingCloud && !tabRotated) { hidden ->
+                CloudSuggestionPopup(
+                    text = cloudSuggestion,
+                    visuals = protectedVisuals,
+                    surfaceColor = floatingPreeditColor(themeSurface, visuals.preeditBackgroundColor),
+                    alignRight = !showPreedit || previewPrefs.preeditAlign != SettingsPreferences.PREEDIT_ALIGN_RIGHT,
+                    maxWidthFraction = if (showPreedit) 0.52f else 0.85f,
+                    hidden = hidden,
+                    onClick = { callbacks.onCloudSuggestionSelect?.invoke() },
+                )
             }
         }
 
@@ -1739,7 +1781,8 @@ private fun PreeditPreview(text: String, visuals: CandidateBarVisuals, onEdit: (
     /** 编码刚清空、窗口还没拆：气泡画成全透明，不能点，模糊也同时调成全透明（见 [PreeditBubbleHost]）。 */
     hidden: Boolean = false,
     /** 靠左（默认，和原来一样）、居中、靠右（用户 11-21：四种样式都能选左中右）。 */
-    align: String = SettingsPreferences.PREEDIT_ALIGN_LEFT) {
+    align: String = SettingsPreferences.PREEDIT_ALIGN_LEFT,
+    maxWidthFraction: Float = 1f) {
     val density = LocalDensity.current
     // 放大后的候选栏里 dp 变大了，按屏宽限宽要换回同样的像素宽度。
     val screenWidth = (LocalConfiguration.current.screenWidthDp / LocalCandidateBarScale.current).dp
@@ -1794,9 +1837,106 @@ private fun PreeditPreview(text: String, visuals: CandidateBarVisuals, onEdit: (
         open(letters)
     } }
     StaticImePopup(popupPositionProvider = positionProvider, clippingEnabled = true) {
-        PreeditLabel(text, visuals, edit.takeUnless { hidden }, Modifier.widthIn(max = screenWidth - 16.dp)
+        PreeditLabel(text, visuals, edit.takeUnless { hidden }, Modifier.widthIn(max = (screenWidth - 16.dp) * maxWidthFraction)
             .heightIn(min = 44.dp).padding(vertical = 6.dp).then(if (hidden) HiddenPreeditBubble else Modifier),
             solidBackground = bubbleColor, maxLines = PREEDIT_BUBBLE_MAX_LINES)
+    }
+}
+
+/**
+ * 独立云端 ☁ 推荐胶囊：点击直接提交云端推荐词，绝不改变本地候选 1/2/3 位的横向顺序。
+ */
+@Composable
+private fun CloudSuggestionChip(
+    text: String,
+    visuals: CandidateBarVisuals,
+    surfaceColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg = surfaceColor.takeUnless { it == Color.Unspecified }
+        ?: if (visuals.isDarkTheme) Color(0xFF2B2B2B) else Color(0xFFF6F6F6)
+    val tintedBg = androidx.compose.ui.graphics.lerp(bg, visuals.accentColor, 0.12f)
+    val fg = readableThemeText(visuals.textColor, tintedBg.copy(alpha = 1f))
+    Row(
+        modifier = modifier
+            .heightIn(min = 28.dp)
+            .clip(CircleShape)
+            .background(tintedBg)
+            .border(1.dp, visuals.accentColor.copy(alpha = 0.55f), CircleShape)
+            .tolerantClick(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("cloud-suggestion-chip"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Cloud,
+            contentDescription = "云端推荐",
+            tint = visuals.accentColor,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = text,
+            color = fg,
+            fontSize = (14f * LocalCandidateSizeFactor.current).sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 悬浮在候选栏正上方的独立云端 ☁ 推荐弹窗（零空转 StaticImePopup，不抢焦点，零重叠）。 */
+@Composable
+private fun CloudSuggestionPopup(
+    text: String,
+    visuals: CandidateBarVisuals,
+    surfaceColor: Color,
+    alignRight: Boolean,
+    maxWidthFraction: Float,
+    hidden: Boolean,
+    onClick: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val screenWidth = (LocalConfiguration.current.screenWidthDp / LocalCandidateBarScale.current).dp
+    val margin = with(density) { 6.dp.roundToPx() }
+    val gap = with(density) { 4.dp.roundToPx() }
+    val positionProvider = remember(margin, gap, alignRight) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val rawX = if (alignRight) {
+                    anchorBounds.right - popupContentSize.width - margin
+                } else {
+                    anchorBounds.left + margin
+                }
+                return IntOffset(
+                    rawX.coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)),
+                    (anchorBounds.top - popupContentSize.height - gap).coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)),
+                )
+            }
+        }
+    }
+    StaticImePopup(popupPositionProvider = positionProvider, clippingEnabled = true) {
+        Box(
+            modifier = Modifier
+                .padding(vertical = 4.dp)
+                .then(if (hidden) HiddenPreeditBubble else Modifier)
+        ) {
+            CloudSuggestionChip(
+                text = text,
+                visuals = visuals,
+                surfaceColor = surfaceColor,
+                onClick = { if (!hidden) onClick() },
+                modifier = Modifier.widthIn(max = ((screenWidth - 16.dp) * maxWidthFraction).coerceAtLeast(110.dp)),
+            )
+        }
     }
 }
 
@@ -1812,7 +1952,8 @@ private fun PreeditPreview(text: String, visuals: CandidateBarVisuals, onEdit: (
 @Composable
 private fun PreeditTab(text: androidx.compose.ui.text.AnnotatedString, textColor: Color, color: Color,
     style: String, align: String, barPadding: androidx.compose.ui.unit.Dp, cardCorner: androidx.compose.ui.unit.Dp,
-    cardWidth: androidx.compose.ui.unit.Dp, onEdit: ((Int?) -> Unit)?, hidden: Boolean, corrected: Boolean) {
+    cardWidth: androidx.compose.ui.unit.Dp, onEdit: ((Int?) -> Unit)?, hidden: Boolean, corrected: Boolean,
+    maxWidthFraction: Float = 1f) {
     val density = LocalDensity.current
     val screenWidth = (LocalConfiguration.current.screenWidthDp / LocalCandidateBarScale.current).dp
     val tabBounds = remember { mutableStateOf<IntRect?>(null) }
@@ -1888,7 +2029,7 @@ private fun PreeditTab(text: androidx.compose.ui.text.AnnotatedString, textColor
         // 「先清空内容、标签还在、最小宽度，等一会才消失」）。
         Column(Modifier.then(if (hidden) HiddenPreeditBubble else Modifier),
             horizontalAlignment = if (right && !strip) Alignment.End else Alignment.Start) {
-        Box(Modifier.then(if (strip) Modifier.width(stripWidth) else Modifier.widthIn(max = popupScreenWidth))
+        Box(Modifier.then(if (strip) Modifier.width(stripWidth) else Modifier.widthIn(max = popupScreenWidth * maxWidthFraction))
             .heightIn(min = height).clip(shape).background(color)
             .preeditTabOutline(outline, startCorner, endCorner)
             .then(if (edit != null && !hidden) tap.record().clickable(role = Role.Button, onClickLabel = "编辑拼音", onClick = edit) else Modifier)

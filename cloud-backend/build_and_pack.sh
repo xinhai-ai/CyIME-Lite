@@ -25,9 +25,10 @@ if [ -n "${ZIG_BIN:-}" ] && [ -x "$ZIG_BIN" ]; then
     -Wl,-rpath,'$ORIGIN' -o "$DIST/cyime_cloud_server" -pthread -ldl
 else
   g++ -O3 -std=c++17 -fPIC -shared -Wall -Wextra -fvisibility=hidden \
+    -Wl,-soname,libcyime_cloud.so \
     "$ROOT/src/cyime_cloud.cpp" -o "$DIST/libcyime_cloud.so" -pthread -ldl
   g++ -O3 -std=c++17 -Wall -Wextra \
-    "$ROOT/src/http_server.cpp" "$DIST/libcyime_cloud.so" \
+    "$ROOT/src/http_server.cpp" -L"$DIST" -lcyime_cloud \
     -Wl,-rpath,'$ORIGIN' -o "$DIST/cyime_cloud_server" -pthread -ldl
 fi
 strip --strip-unneeded "$DIST/libcyime_cloud.so"

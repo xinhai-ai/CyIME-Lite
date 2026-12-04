@@ -16,6 +16,8 @@ import kotlin.math.abs
 internal data class KeyGestureActions(
     val text: String,
     val onTap: () -> Unit,
+    /** 可选带落点坐标（本键局部坐标）的点按回调，供 26 键全拼动态热区与落点校准使用。 */
+    val onTapAt: ((Offset) -> Unit)? = null,
     val onPress: () -> Unit,
     val onRelease: () -> Unit,
     val onPreview: (SwipeState) -> Unit,
@@ -218,7 +220,7 @@ internal suspend fun PointerInputScope.detectExclusiveKeyGestures(
                 else actions.freeDirection || abs(lastX - down.position.x) < horizontalCancelThreshold) {
                 settled = true
                 longPressJob?.cancel()
-                actions.onTap()
+                if (actions.onTapAt != null) actions.onTapAt.invoke(Offset(lastX, lastY)) else actions.onTap()
                 actions.onPreview(SwipeState())
             }
         }
@@ -324,9 +326,13 @@ internal suspend fun PointerInputScope.detectExclusiveKeyGestures(
                         right -> { actions.onRight?.invoke() }
                         reserveDragForGlide && moved -> {
                             if (glideDriftIsTap(down.position, change.position, size.width.toFloat(), size.height.toFloat(),
-                                    viewConfiguration.touchSlop, letterGlide)) actions.onTap()
+                                    viewConfiguration.touchSlop, letterGlide)) {
+                                if (actions.onTapAt != null) actions.onTapAt.invoke(down.position) else actions.onTap()
+                            }
                         }
-                        !crossedSwipeThreshold && (actions.freeDirection || abs(dx) < horizontalCancelThreshold) -> { actions.onTap() }
+                        !crossedSwipeThreshold && (actions.freeDirection || abs(dx) < horizontalCancelThreshold) -> {
+                            if (actions.onTapAt != null) actions.onTapAt.invoke(down.position) else actions.onTap()
+                        }
                     }
                     break
                 }

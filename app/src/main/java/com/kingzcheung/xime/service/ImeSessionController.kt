@@ -189,7 +189,8 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             doublePinyinRawPreedit = rawPreeditEnabled,
             doublePinyinScheme = dpScheme,
         )
-        val minLen = if (prepared?.effectiveMode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 3 else 5
+        // 短词走极速知意（2 字母起即可结合前文消歧），通变整句从 5 字母起触发
+        val minLen = if (prepared?.effectiveMode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 2 else 5
         if (prepared == null || prepared.pinyin.length !in minLen..64) {
             cloudJob?.cancel()
             cloudJob = null
@@ -226,7 +227,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
 
         val expectedRev = state.engineRevision
         val preedit = state.preeditText
-        val localCands = state.candidates.take(8)
+        val localCands = state.candidates.take(12)
         val effectiveSettings = if (prepared.effectiveMode == cloud.mode) cloud else cloud.copy(mode = prepared.effectiveMode)
 
         cloudJob = service.serviceScope.launch(Dispatchers.Main.immediate) {
@@ -243,12 +244,30 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 service.inputCommands.hasPendingCommands
             ) return@launch
 
-            val contextBefore = if (effectiveSettings.sendContext && effectiveSettings.mode != com.kingzcheung.xime.cloud.CloudModelMode.TONGBIAN) {
-                val raw = runCatching {
-                    service.currentInputConnection?.getTextBeforeCursor(36, 0)?.toString()
+            var contextBefore = ""
+            var contextAfter = ""
+            if (effectiveSettings.sendContext && effectiveSettings.mode != com.kingzcheung.xime.cloud.CloudModelMode.TONGBIAN) {
+                val ic = service.currentInputConnection
+                val rawBefore = runCatching {
+                    ic?.getTextBeforeCursor(68, 0)?.toString()
                 }.getOrNull().orEmpty()
-                if (preedit.isNotEmpty() && raw.endsWith(preedit)) raw.dropLast(preedit.length) else raw
-            } else ""
+                val strippedBefore = if (preedit.isNotEmpty() && rawBefore.endsWith(preedit)) {
+                    rawBefore.dropLast(preedit.length)
+                } else {
+                    rawBefore
+                }
+                // 部分聊天 App / WebView 不返回光标前文或仅返回当前空行：回落使用本地已上屏记忆保持跨句上下文连续
+                contextBefore = if (strippedBefore.length >= 2) {
+                    strippedBefore.takeLast(64)
+                } else {
+                    service.predictionManager.lastCommittedText.takeLast(64)
+                }
+                contextAfter = runCatching {
+                    ic?.getTextAfterCursor(24, 0)?.toString()
+                }.getOrNull().orEmpty().take(24)
+            }
+            // 极短 2 字母词仅在存在有效上下文时才请求云端，避免无上下文时白跑网络
+            if (prepared.pinyin.length == 2 && contextBefore.isEmpty() && contextAfter.isEmpty()) return@launch
 
             val resp = withContext(Dispatchers.IO) {
                 com.kingzcheung.xime.cloud.CloudCandidateClient.infer(
@@ -257,6 +276,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                     preedit = prepared.preedit,
                     contextBefore = contextBefore,
                     localCandidates = localCands,
+                    contextAfter = contextAfter,
                 )
             }
 

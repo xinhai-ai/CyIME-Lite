@@ -1252,6 +1252,7 @@ fun KeyboardView(
                 cs.calculatorCandidates,
                 railExpanded, expandedDataMode, isHandwritingPage, cs.smsVerificationCode, cs.clipboardImage, cs.clipboardExtractedCount,
                 cs.candidateFocus, cs.engineRevision, cs.candidateActions, state.inputProfile,
+                cs.cloudSuggestion, cs.cloudSuggestionInput, cs.cloudConfirmsTop,
                 hardwareCandidateHighlight,
                 liveGlide, sentenceEdit, sentenceCode, sentenceWord, sentenceWords, sentenceConfirmed,
             ) {
@@ -1301,6 +1302,8 @@ fun KeyboardView(
                         associationHighlightIndex = cs.focusedT9AssociationIndex,
                         // 英文补全不出 ▾，同 1.15.101（11-21 恢复）。
                         expandAssociations = cs.pendingEnglishText.isEmpty(),
+                        cloudSuggestion = cs.activeCloudSuggestion,
+                        cloudConfirmsTop = cs.activeCloudConfirmsTop,
                     )
                 }
             }
@@ -1444,6 +1447,12 @@ fun KeyboardView(
                         } else {
                             callbacks.onCandidateSelect(index)
                         }
+                    },
+                    onCloudSuggestionSelect = cloudSelect@{
+                        if (sentenceEdit != null || liveGlide != null) return@cloudSelect
+                        if (!callbacks.isCandidateSnapshotCurrent(cs)) return@cloudSelect
+                        closePreeditEditor()
+                        callbacks.onCloudSuggestionSelect?.invoke()
                     },
                     onCandidateStripScrolled = {
                         if (sentenceEdit != null) return@CandidateBarCallbacks

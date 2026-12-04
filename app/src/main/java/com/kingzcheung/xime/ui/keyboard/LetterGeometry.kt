@@ -19,3 +19,9 @@ class LetterGeometry(private val publish: (String) -> Unit) {
 }
 
 val LocalLetterGeometry = staticCompositionLocalOf<LetterGeometry?> { null }
+
+/**
+ * 26 键全拼动态热区解析器（仅在中文 26 键全拼下提供，其余模式为 null 零开销）。
+ * 参数：(rawLetter, touchXInKeyboard, touchYInKeyboard) -> resolvedLetter
+ */
+val LocalDynamicLetterTap = staticCompositionLocalOf<((Char, Float, Float) -> Char)?> { null }

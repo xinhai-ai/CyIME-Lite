@@ -471,11 +471,45 @@ fun KeyboardLayout(
     // 换了一块新键盘、收起符号页时，从刚才点的切换键扩开（用户 11-22，见 KeyGapLightHandoff）。
     KeyGapLightUncover(gapLight)
 
+    val dynamicHitboxActive = !isAsciiMode &&
+        uiState.inputProfile.scheme == com.kingzcheung.xime.settings.InputScheme.PINYIN &&
+        !fourteenKey && letterLayout?.mergedGroups.isNullOrEmpty()
+    val dynamicLetterResolver: ((Char, Float, Float) -> Char)? = if (dynamicHitboxActive) {
+        remember(geometry, candidateState, metricContext) {
+            com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.ensureLoaded(metricContext)
+            val resolver: (Char, Float, Float) -> Char = { rawKey, tx, ty ->
+                val keys = geometry.snapshot()
+                val (bx, by) = com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.biasFor(rawKey)
+                val currentInput = candidateState?.value?.inputText.orEmpty()
+                val resolved = com.kingzcheung.xime.keyboard.DynamicKeyHitbox.resolve(
+                    rawKey = rawKey,
+                    touchX = tx,
+                    touchY = ty,
+                    currentInput = currentInput,
+                    keys = keys,
+                    biasX = bx,
+                    biasY = by,
+                )
+                // 仅把未重映射的正常点击落点记为待确认校准样本，防纠偏自激
+                if (resolved == rawKey) {
+                    keys[rawKey]?.takeIf { it.width > 1f && it.height > 1f }?.let { rect ->
+                        val normDx = (tx - (rect.x + rect.width * 0.5f)) / rect.width
+                        val normDy = (ty - (rect.y + rect.height * 0.5f)) / rect.height
+                        com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.recordPendingTap(rawKey, normDx, normDy)
+                    }
+                }
+                resolved
+            }
+            resolver
+        }
+    } else null
+
     CompositionLocalProvider(
         LocalKeyGapLight provides gapLight,
         LocalFourteenKeyLayout provides fourteenKey,
         LocalLongVowelOnL provides (longVowelKey == JapaneseLongVowelKey.L_KEY),
         LocalLetterGeometry provides geometry,
+        LocalDynamicLetterTap provides dynamicLetterResolver,
         LocalCustomLayout provides letterLayout,
         LocalEvenMergedKeys provides evenMergedKeys,
         LocalLongSwipeDownLabels provides longSwipeDownLabels,

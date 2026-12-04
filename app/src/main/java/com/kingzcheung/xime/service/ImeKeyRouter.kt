@@ -2565,6 +2565,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
             // 2. Rime 编码中：让 Rime 处理退格，更新候选
             target == DeletionTarget.COMPOSITION -> {
+                com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.onComposingBackspace()
                 val result = service.rimeEngine.deleteCompositionAndGetResult()
                 if (owner != service.uiState.value.inputSessionId) return
                 if (result.inputText.isEmpty()) {
@@ -2613,6 +2614,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             // 4. 无候选也无编码：直接回删已上屏文本
             else -> {
                 service.predictionManager.deleteLastChar()
+                com.kingzcheung.xime.cloud.CloudPersonalFeedback.onBodyBackspace()
 
                 var deletedBefore: Pair<String, String>? = null
                 var digitsBefore: String? = null
@@ -2846,6 +2848,15 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         pending.deliver(
             submit = { text -> withEditor {
                 val previousText = if (pending.isPrivate) "" else service.predictionManager.lastCommittedText
+                val committedPinyin = service.candidateState.value.inputText
+                val contextBeforeCommit = if (!pending.isPrivate && committedPinyin.isNotEmpty()) {
+                    val beforeCursor = runCatching {
+                        service.currentInputConnection?.getTextBeforeCursor(32, 0)?.toString()
+                    }.getOrNull().orEmpty()
+                    val pre = service.candidateState.value.preeditText
+                    val stripped = if (pre.isNotEmpty() && beforeCursor.endsWith(pre)) beforeCursor.dropLast(pre.length) else beforeCursor
+                    stripped.ifEmpty { previousText }
+                } else ""
                 val outcome = if (pending.isPrivate) {
                     service.submitPrivateText(text, pending.caret)
                 } else {
@@ -2854,6 +2865,18 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 if (outcome.accepted) {
                     // 上屏确认与清空预选栏放在同一主线程帧内完成，不等后台 Rime clearQueuedComposition 往返，消除「字已上屏、候选栏顿一下才消失」。
                     service.sessionController.cancelPendingCloudAndOmission()
+                    if (!pending.isPrivate) {
+                        com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.onCompositionCommitted(service)
+                        if (committedPinyin.isNotEmpty() && service.isChineseMode) {
+                            com.kingzcheung.xime.cloud.CloudPersonalFeedback.onCommit(
+                                context = service,
+                                pinyin = committedPinyin,
+                                text = text,
+                                contextBefore = contextBeforeCommit,
+                                source = pending.feedbackSource,
+                            )
+                        }
+                    }
                     discardPendingCandidateCommit()
                     service.keyboardViewModel.setCandidatePageExpanded(false)
                     service.keyboardCallbacks?.onT9CompositionCleared?.invoke()
@@ -2864,6 +2887,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                         candidateActions = emptyList(), expandedCandidates = emptyList(),
                         expandedCandidatesLoaded = false, isComposing = false,
                         hasNextPage = false, hasPrevPage = false, isShowingRecentClipboard = false,
+                        cloudSuggestion = "", cloudSuggestionInput = "",
+                        cloudSuggestionAction = null, cloudConfirmsTop = false,
                     )
                     service.uiState.value = service.uiState.value.copy(
                         t9RightCandidateSelectedCount = 0, t9SelectedCandidatePinyin = ""
@@ -2939,6 +2964,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      * 输入框模式清 composing 区；T9 方案重置左侧候选区（其他键盘无左栏，跳过）。
      */
     private suspend fun clearInputStateForKeys(keepInlineText: Boolean = false) {
+        com.kingzcheung.xime.keyboard.TouchOffsetCalibrator.clearPending()
         service.predictionManager.invalidatePendingPredictions()
         service.t9PartialSegments.clear()
         endQueuedComposition()
@@ -3021,6 +3047,40 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             service.sessionController.cancelPendingCloudAndOmission()
             postRimeJob("select") {
                 selectCandidateAsync(index, snapshot = snapshot)
+            }
+        }
+    }
+
+    internal fun selectCloudSuggestion() {
+        if (usesDirectFieldInput) return
+        val snapshot = service.candidateState.value
+        val suggestion = snapshot.activeCloudSuggestion
+        if (suggestion.isEmpty()) return
+        service.composeViewRef?.let { service.feedbackManager.performKeyPressEffect(view = it) }
+        service.sessionController.cancelPendingCloudAndOmission()
+        postRimeJob("cloud_select") {
+            InputCommandOwner.requireOwner().requireCurrent(service.inputReadiness, service.uiState.value.inputSessionId)
+            if (hasPendingCandidateCommit) return@postRimeJob
+            val displayed = service.candidateState.value
+            if (displayed.inputText != snapshot.inputText || displayed.activeCloudSuggestion != suggestion) return@postRimeJob
+            if (!service.rimeEngine.isCandidateRevisionCurrent(snapshot.engineRevision)) return@postRimeJob
+            val action = snapshot.cloudSuggestionAction
+            if (action != null && !action.isPluginCandidate && action.engineIndex >= 0) {
+                val selection = service.rimeEngine.selectCandidateAtRevision(action.engineIndex, snapshot.engineRevision)
+                val committedText = selection?.committedText.orEmpty()
+                if (committedText.isNotEmpty()) {
+                    deliverCandidateCommit(PendingCandidateCommit(
+                        InputCommandOwner.requireOwner(), committedText, t9 = false, feedbackSource = "cloud"
+                    ))
+                    return@postRimeJob
+                }
+            }
+            val engineHasComposition = service.rimeEngine.getInput().isNotEmpty() ||
+                service.rimeEngine.getCandidates().isNotEmpty()
+            if (engineHasComposition) {
+                deliverCandidateCommit(PendingCandidateCommit(
+                    InputCommandOwner.requireOwner(), suggestion, t9 = false, feedbackSource = "cloud"
+                ))
             }
         }
     }

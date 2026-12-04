@@ -38,7 +38,7 @@ data class CloudImeSettings(
     val httpUrl: String = "",
     val httpToken: String = "",
     val sendContext: Boolean = true,
-    val debounceMs: Int = 180,
+    val debounceMs: Int = 90,
 ) {
     val isEnabled: Boolean get() = mode != CloudModelMode.OFF
 
@@ -98,7 +98,7 @@ object CloudImeConfig {
             httpUrl = p.getString(KEY_HTTP_URL, "").orEmpty().trim(),
             httpToken = p.getString(KEY_HTTP_TOKEN, "").orEmpty().trim(),
             sendContext = p.getBoolean(KEY_SEND_CONTEXT, true),
-            debounceMs = p.getInt(KEY_DEBOUNCE_MS, 180).coerceIn(80, 600),
+            debounceMs = p.getInt(KEY_DEBOUNCE_MS, 90).coerceIn(40, 600),
         ).also { cached = it }
     }
 
@@ -111,7 +111,7 @@ object CloudImeConfig {
             huaweiSk = settings.huaweiSk.trim(),
             httpUrl = settings.httpUrl.trim(),
             httpToken = settings.httpToken.trim(),
-            debounceMs = settings.debounceMs.coerceIn(80, 600),
+            debounceMs = settings.debounceMs.coerceIn(40, 600),
         )
         cached = normalized
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

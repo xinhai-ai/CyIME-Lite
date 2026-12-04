@@ -370,6 +370,7 @@ fun SwipeableKeyButton(
 ) {
     val customLayout = LocalCustomLayout.current
     val letterGeometry = LocalLetterGeometry.current
+    val dynamicLetterTap = LocalDynamicLetterTap.current
     val customAccent = LocalCustomAccent.current
     // 玻璃下键帽是按主题文字方向重新提亮/压暗的半透明材质，不是这里算出的底色；
     // 强调色文字要按玻璃键面（与普通文字同一方向的表面）取对比，否则会算成黑字压黑键。
@@ -452,6 +453,25 @@ fun SwipeableKeyButton(
         inputPreferences.cursorGesture != CursorGestureMode.KEYBOARD && ctrlTargets != null
     // 这个键在键盘坐标里的左上角（和 Shift 拖动用的 dragBounds 同一坐标），手指在键里的位置加上它就是键盘坐标。
     val slideOrigin = remember { floatArrayOf(0f, 0f) }
+    // 与 letterGeometry.snapshot() 严格同坐标系的键左上角（供 26 键全拼动态热区换算真实触点）。
+    val tapOrigin = remember { floatArrayOf(0f, 0f) }
+    val singleLowerLetter = (letterGroup ?: text).singleOrNull()?.lowercaseChar()?.takeIf { it in 'a'..'z' }
+    val tapAtAction: ((Offset) -> Unit)? = if (dynamicLetterTap != null && singleLowerLetter != null &&
+        !pairedLetterKeys && flick == null && onLetterSelection != null
+    ) {
+        { localPos: Offset ->
+            val letters = letterGroup ?: text
+            if (ctrlTargets?.ctrlTap(letters) != true) {
+                val resolved = dynamicLetterTap(singleLowerLetter, tapOrigin[0] + localPos.x, tapOrigin[1] + localPos.y)
+                if (resolved == singleLowerLetter) {
+                    onClick()
+                } else {
+                    val out = if (letters.singleOrNull()?.isUpperCase() == true) resolved.uppercase() else resolved.toString()
+                    onLetterSelection(out)
+                }
+            }
+        }
+    } else null
     val menuKeyboard = LocalLongPressMenuKeyboard.current
     // 长按选项条在本键坐标里的位置，和气泡按同样的键、键盘位置算（见 processSwipeState 换成键盘坐标那一步）。
     val longPressMenuCells: (Int, Boolean) -> LongPressMenuCells = { count, iconMenu ->
@@ -502,6 +522,7 @@ fun SwipeableKeyButton(
     ) else KeyGestureActions(
         text = text,
         onTap = tapOrCtrl,
+        onTapAt = tapAtAction,
         onPress = { isPressed = true; discRevealed = false; onPress?.invoke() },
         onRelease = { isPressed = false; release?.invoke() },
         // 长按到点后（角标已输入或弹出菜单）方向盘收起，和拂动键一样只留长按气泡。
@@ -710,12 +731,17 @@ fun SwipeableKeyButton(
             .onGloballyPositioned { coordinates ->
                 buttonBounds = coordinates.boundsInRoot()
                 liveBounds.coordinates = coordinates
-                if (shiftTargets != null) dragBounds = if (dragSpace.card == null) buttonBounds else dragSpace.bounds(coordinates)
+                val geomBounds = if (dragSpace.card == null) buttonBounds else dragSpace.bounds(coordinates)
+                if (shiftTargets != null) dragBounds = geomBounds
+                val edgeLeftPx = with(density) { edgeContentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr).toPx() }
+                val edgeTopPx = with(density) { edgeContentPadding.calculateTopPadding().toPx() }
                 // 手势里的坐标从加 edgeContentPadding 之前的外框量起：减掉左、上边距才是键盘坐标的原点。
-                slideOrigin[0] = dragBounds.left - with(density) { edgeContentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr).toPx() }
-                slideOrigin[1] = dragBounds.top - with(density) { edgeContentPadding.calculateTopPadding().toPx() }
+                slideOrigin[0] = dragBounds.left - edgeLeftPx
+                slideOrigin[1] = dragBounds.top - edgeTopPx
+                tapOrigin[0] = geomBounds.left - edgeLeftPx
+                tapOrigin[1] = geomBounds.top - edgeTopPx
                 // 滑行的键位与轨迹同在键盘卡片坐标里：悬浮键盘旋转后 boundsInRoot 是斜放键的外接框，滑行会落到别的键。
-                letterGeometry?.place(text, if (dragSpace.card == null) buttonBounds else dragSpace.bounds(coordinates))
+                letterGeometry?.place(text, geomBounds)
             }
             .padding(scaledKeyVisualPadding())
             .then(if (hexagonal) Modifier.honeycombCap() else Modifier)

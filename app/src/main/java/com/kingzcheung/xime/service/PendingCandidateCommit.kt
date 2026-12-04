@@ -9,4 +9,6 @@ internal data class PendingCandidateCommit(
     val caret: CommitCaret = CommitCaret.NONE,
     /** 通讯录的人名、号码：上屏不学习（见 [CandidateAction.isPrivate]）。 */
     val isPrivate: Boolean = false,
+    /** 云端学习反馈来源标记（"local" 或 "cloud"）。 */
+    val feedbackSource: String = "local",
 )

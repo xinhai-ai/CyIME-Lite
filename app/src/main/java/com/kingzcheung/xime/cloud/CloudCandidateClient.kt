@@ -25,6 +25,7 @@ data class CloudInferResponse(
     val serverElapsedMs: Long = 0L,
     val roundTripMs: Long = 0L,
     val error: String = "",
+    val confidence: Double = 1.0,
 )
 
 /**
@@ -157,6 +158,7 @@ object CloudCandidateClient {
         beam: Int = 3,
         ignoreBackoff: Boolean = false,
         readTimeoutMs: Int = READ_TIMEOUT_MS,
+        contextAfter: String = "",
     ): CloudInferResponse {
         if (!settings.isActive) return CloudInferResponse(ok = false, error = "未启用或未配置云端参数")
         val now = SystemClock.uptimeMillis()
@@ -164,8 +166,9 @@ object CloudCandidateClient {
             return CloudInferResponse(ok = false, error = "backoff")
         }
 
-        val trimmedContext = if (settings.sendContext && contextBefore.isNotEmpty()) contextBefore.takeLast(32) else ""
-        val sentLocalCands = localCandidates.take(8)
+        val trimmedContext = if (settings.sendContext && contextBefore.isNotEmpty()) contextBefore.takeLast(64) else ""
+        val trimmedAfter = if (settings.sendContext && contextAfter.isNotEmpty()) contextAfter.take(24) else ""
+        val sentLocalCands = localCandidates.take(12)
         val payloadObj = JSONObject().apply {
             put("op", "infer")
             put("mode", settings.mode.id)
@@ -173,6 +176,9 @@ object CloudCandidateClient {
             put("preedit", preedit)
             if (trimmedContext.isNotEmpty()) {
                 put("context", trimmedContext)
+            }
+            if (trimmedAfter.isNotEmpty()) {
+                put("context_after", trimmedAfter)
             }
             if (sentLocalCands.isNotEmpty()) {
                 val arr = JSONArray()
@@ -252,6 +258,29 @@ object CloudCandidateClient {
                 roundTripMs = rtt,
                 error = errMsg,
             )
+        }
+    }
+
+    /** 静默上报个人选词或退格重打纠错反馈给私有云端（应在 Dispatchers.IO 调用，绝不阻塞输入）。 */
+    fun sendFeedback(settings: CloudImeSettings, payload: JSONObject): Boolean {
+        if (!settings.isActive) return false
+        val now = SystemClock.uptimeMillis()
+        if (now < backoffUntil.get()) return false
+        return try {
+            if (usesWebSocket(settings)) {
+                if (!CloudWebSocketClient.isConnected) return false
+                CloudWebSocketClient.sendRequest(
+                    url = settings.httpUrl,
+                    token = settings.httpToken,
+                    payload = payload,
+                    readTimeoutMs = 1200,
+                )
+            } else {
+                postJson(settings, payload.toString(), connectMs = 1000, readMs = 1200)
+            }
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -361,16 +390,17 @@ object CloudCandidateClient {
             reranked = stringList("reranked"),
             serverElapsedMs = inner.optLong("elapsed_ms", 0L),
             roundTripMs = roundTripMs,
+            confidence = inner.optDouble("confidence", 1.0),
         )
     }
 
     /**
      * 将云端结果安全合并到当前 [CandidateState]（纯函数，易于单测）：
-     * - 仅当 `engineRevision` 与 `inputText` 仍完全一致时生效，防过期覆盖；
-     * - **含章·通变** 生成的新整句若不在原候选首位，插入到第 2 位（带 `☁` 注释），
-     *   避免突然替换首位导致用户按空格误上屏；若首位本地候选为空则放第 1 位；
-     * - **知意** 仅在现有候选上重排顺序，不凭空造词，通过 `CandidateAction.engine(origIdx)` 保留原引擎选词学习；
-     * - **双模型联合** 既将通变生成的独特整句并入候选栏（带 `☁` 标），又用知意的排序权重优化前排顺序。
+     * - **永不修改或重排本地候选列表**（`candidates` / `candidateComments` / `candidateActions` 保持原样），
+     *   彻底消除“原本想点第 2 个候选、云端到达后移位误触”的问题；
+     * - 当云端推荐与本地首选一致时，仅置位 `cloudConfirmsTop = true`（零宽度变化）；
+     * - 当云端推荐与本地首选不同且通过质量守卫时，写入独立 `cloudSuggestion` 槽位（展示为候选栏上方独立 `☁` 胶囊），
+     *   若该词已存在于本地 Rime 候选中则复用其 `CandidateAction.engine(origIdx)` 以保留 Rime 词频学习，否则使用 `CandidateAction.plugin(chosen)`。
      */
     fun mergeIntoState(
         current: CandidateState,
@@ -384,99 +414,68 @@ object CloudCandidateClient {
         if (!current.isComposing || current.candidates.isEmpty()) return null
 
         val origCands = current.candidates
-        val origComments = current.candidateComments
         val origActions = if (current.candidateActions.size == origCands.size) {
             current.candidateActions
         } else {
             origCands.indices.map { CandidateAction.engine(it) }
         }
 
-        // 建立原候选文本 → (comment, action) 映射
-        val origByText = LinkedHashMap<String, Pair<String, CandidateAction>>(origCands.size)
+        val actionByText = HashMap<String, CandidateAction>(origCands.size * 2)
         for (i in origCands.indices) {
-            origByText.putIfAbsent(origCands[i], (origComments.getOrElse(i) { "" }) to origActions[i])
-        }
-
-        val newCands = ArrayList<String>(origCands.size + 2)
-        val newComments = ArrayList<String>(origCands.size + 2)
-        val newActions = ArrayList<CandidateAction>(origCands.size + 2)
-        val seen = HashSet<String>()
-
-        fun addExisting(text: String, tag: String = "") {
-            if (!seen.add(text)) return
-            val orig = origByText[text] ?: return
-            newCands += text
-            val comment = if (tag.isNotEmpty() && orig.first.isEmpty()) tag else orig.first
-            newComments += comment
-            newActions += orig.second
-        }
-
-        fun addGenerated(text: String) {
-            if (text.isBlank() || !seen.add(text)) return
-            val orig = origByText[text]
-            if (orig != null) {
-                newCands += text
-                newComments += orig.first.ifEmpty { "☁" }
-                newActions += orig.second
-            } else {
-                newCands += text
-                newComments += "☁"
-                newActions += CandidateAction.plugin(text)
-            }
+            actionByText.putIfAbsent(origCands[i], origActions[i])
         }
 
         fun isAcceptable(text: String): Boolean =
-            text.isNotBlank() && (text in origByText || CloudPinyinNormalizer.isCleanGeneratedCandidate(text))
+            text.isNotBlank() && (text in actionByText || CloudPinyinNormalizer.isCleanGeneratedCandidate(text))
 
-        when (response.mode) {
+        val chosen: String = when (response.mode) {
             CloudModelMode.TONGBIAN.id -> {
-                val topGen = response.generated.firstOrNull { isAcceptable(it) } ?: return null
-                if (topGen == origCands.firstOrNull()) {
-                    // 云端整句与本地首位一致：直接在首位标 ☁ 确认
-                    addExisting(origCands[0], tag = "☁")
-                } else {
-                    // 保持第 1 候选不变（防抢手误上屏），将云端通变整句插入第 2 位
-                    addExisting(origCands[0])
-                    addGenerated(topGen)
-                }
-                for (i in 1 until origCands.size) addExisting(origCands[i])
+                response.generated.firstOrNull { isAcceptable(it) } ?: return null
             }
             CloudModelMode.ZHIYI.id -> {
                 if (response.reranked.isEmpty()) return null
-                val topChoice = response.reranked.firstOrNull { it in origByText } ?: return null
-                if (topChoice == origCands.firstOrNull()) {
-                    addExisting(origCands[0], tag = "☁")
-                } else {
-                    // 知意按前文将最匹配候选提到第 2 位（带 ☁ 标），不破坏首位肌肉记忆
-                    addExisting(origCands[0])
-                    addExisting(topChoice, tag = "☁")
-                }
-                for (c in response.reranked) addExisting(c)
-                for (c in origCands) addExisting(c)
+                response.reranked.firstOrNull { isAcceptable(it) } ?: return null
             }
             CloudModelMode.BOTH.id -> {
-                // 优先采用通过质量守卫的 best；若被过滤（如通变编出中文混大写乱码），回退到知意重排/其他干净候选
-                val chosen = response.best.takeIf { isAcceptable(it) }
+                response.best.takeIf { isAcceptable(it) }
                     ?: response.reranked.firstOrNull { isAcceptable(it) }
                     ?: response.generated.firstOrNull { isAcceptable(it) }
                     ?: return null
-                if (chosen == origCands[0]) {
-                    addExisting(origCands[0], tag = "☁")
-                } else {
-                    addExisting(origCands[0])
-                    addGenerated(chosen)
-                }
-                for (c in response.reranked) addExisting(c)
-                for (c in origCands) addExisting(c)
             }
             else -> return null
         }
 
-        if (newCands == origCands && newComments == origComments) return null
+        // 云端与本地首选一致：不弹多余胶囊，仅静默标记确认，所有候选坐标 0 偏移
+        if (chosen == origCands[0]) {
+            if (current.cloudSuggestion.isEmpty() && current.cloudSuggestionInput == expectedInput && current.cloudConfirmsTop) {
+                return null
+            }
+            return current.copy(
+                cloudSuggestion = "",
+                cloudSuggestionInput = expectedInput,
+                cloudSuggestionAction = null,
+                cloudConfirmsTop = true,
+            )
+        }
+
+        // 仅当置信度足够（避免与本地首选微弱平局时反复弹无意义提示）才展示独立 ☁ 推荐胶囊
+        if (response.confidence < 0.08 && chosen in actionByText) {
+            return null
+        }
+
+        val action = actionByText[chosen] ?: CandidateAction.plugin(chosen)
+        if (current.cloudSuggestion == chosen &&
+            current.cloudSuggestionInput == expectedInput &&
+            current.cloudSuggestionAction == action &&
+            !current.cloudConfirmsTop
+        ) {
+            return null
+        }
         return current.copy(
-            candidates = newCands,
-            candidateComments = newComments,
-            candidateActions = newActions,
+            cloudSuggestion = chosen,
+            cloudSuggestionInput = expectedInput,
+            cloudSuggestionAction = action,
+            cloudConfirmsTop = false,
         )
     }
 }

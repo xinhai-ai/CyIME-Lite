@@ -12,6 +12,8 @@ sealed interface CandidateBarState {
         val hasMore: Boolean = false,
         val associationCandidates: List<String> = emptyList(),
         val highlightIndex: Int = 0,
+        val cloudSuggestion: String = "",
+        val cloudConfirmsTop: Boolean = false,
     ) : CandidateBarState
 
     data class AssociationOnly(
@@ -60,6 +62,8 @@ sealed interface CandidateBarState {
             hardwareHighlightIndex: Int? = null,
             associationHighlightIndex: Int? = null,
             expandAssociations: Boolean = true,
+            cloudSuggestion: String = "",
+            cloudConfirmsTop: Boolean = false,
         ): CandidateBarState {
             val hasCandidates = candidates.isNotEmpty()
             val hasAssociations = associationCandidates.isNotEmpty()
@@ -79,6 +83,8 @@ sealed interface CandidateBarState {
                         hasMore = hasCandidates && hasNextPage,
                         associationCandidates = associationCandidates,
                         highlightIndex = hardwareHighlightIndex ?: highlightIndex,
+                        cloudSuggestion = cloudSuggestion,
+                        cloudConfirmsTop = cloudConfirmsTop,
                     )
                 !isComposing && !hasInput && hasAssociations && !hasCandidates ->
                     AssociationOnly(
@@ -94,6 +100,8 @@ sealed interface CandidateBarState {
                         preeditText = preeditText,
                         hasMore = hasCandidates && hasNextPage,
                         highlightIndex = hardwareHighlightIndex ?: highlightIndex,
+                        cloudSuggestion = cloudSuggestion,
+                        cloudConfirmsTop = cloudConfirmsTop,
                     )
                 else -> Idle
             }

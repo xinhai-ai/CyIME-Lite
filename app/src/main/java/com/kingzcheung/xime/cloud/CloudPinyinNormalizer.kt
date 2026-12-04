@@ -165,17 +165,25 @@ internal object CloudPinyinNormalizer {
             return CloudPreparedInput(effPinyin, effPreedit, CloudModelMode.ZHIYI)
         }
 
-        // 检查简拼或末尾悬空声母（如 `shu ru f`、`j t w s q c h g`）：
-        // 这类输入交给通变极易编造出「输入F」「交通网SQC合规」等大写乱码。
+        // 检查简拼或短串末尾悬空声母（如 `shu ru f`、`j t w s q c h g`）：
+        // 简拼与较短的未打完悬空声母降级为知意重排，避免通变编造「输入F」「交通网SQC合规」；
+        // 但较长串（>= 7 字母）仅末尾有一个拼错字母时（例如手滑打成 `woxiangq`），保留 BOTH 让通变发挥整句纠错能力
+        // （质量守卫 `isCleanGeneratedCandidate` 仍会拦截任何混入大写/单字母乱码的结果）。
         val trailingDangling = effTokens.isNotEmpty() && isConsonantFragment(effTokens.last())
         val consonantCount = effTokens.count { isConsonantFragment(it) }
-        val isJianpin = consonantCount >= 2 || (effTokens.size >= 3 && consonantCount * 3 >= effTokens.size)
+        val isJianpin = consonantCount >= 2
+        val allowLongTypoCorrection = !isJianpin && trailingDangling && effPinyin.length >= 7 && consonantCount == 1
 
-        if (trailingDangling || isJianpin) {
+        if (isJianpin || (trailingDangling && !allowLongTypoCorrection)) {
             return when (requestedMode) {
                 CloudModelMode.BOTH -> CloudPreparedInput(effPinyin, effPreedit, CloudModelMode.ZHIYI)
                 CloudModelMode.TONGBIAN, CloudModelMode.ZHIYI, CloudModelMode.OFF -> null
             }
+        }
+
+        // 短词（2~4 字母）在 BOTH 模式下自动走极速知意上下文消歧（~5.7ms），让 1~2 字常用同音词也能读懂上文
+        if (requestedMode == CloudModelMode.BOTH && effPinyin.length in 2..4) {
+            return CloudPreparedInput(effPinyin, effPreedit, CloudModelMode.ZHIYI)
         }
 
         return CloudPreparedInput(effPinyin, effPreedit, requestedMode)

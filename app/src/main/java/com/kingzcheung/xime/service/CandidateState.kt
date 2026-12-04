@@ -50,9 +50,25 @@ data class CandidateState(
      * 计算器引擎不是界面状态，界面按它判断会停在旧值：长算式被当成打字候选，展开页是空的（GitHub #289）。
      */
     val calculatorCandidates: List<String> = emptyList(),
+    /** 云端独立推荐词（展示在候选栏上方独立 ☁ 胶囊，永不移动或挤占本地候选 1/2/3 位）。 */
+    val cloudSuggestion: String = "",
+    /** 产生 [cloudSuggestion] 时的输入编码；与 [inputText] 不一致或退出组词时自动失效。 */
+    val cloudSuggestionInput: String = "",
+    /** 云端独立推荐词对应的提交动作（优先复用 Rime 原索引以保留本地词频学习，否则作为云端整句提交）。 */
+    val cloudSuggestionAction: CandidateAction? = null,
+    /** 云端结果与本地第 1 候选一致（不改动任何候选宽度与顺序）。 */
+    val cloudConfirmsTop: Boolean = false,
 ) {
     /** 候选栏现在放的是不是计算器结果。 */
     val showsCalculator: Boolean get() = calculatorCandidates.isNotEmpty() && calculatorCandidates == candidates
+
+    /** 当前编码下仍有效的云端独立推荐词（换码、退格、上屏后自动为空，零残留）。 */
+    val activeCloudSuggestion: String
+        get() = if (isComposing && inputText.isNotEmpty() && cloudSuggestionInput == inputText) cloudSuggestion else ""
+
+    /** 当前编码下云端是否确认了本地第 1 候选。 */
+    val activeCloudConfirmsTop: Boolean
+        get() = isComposing && inputText.isNotEmpty() && cloudSuggestionInput == inputText && cloudConfirmsTop
 }
 
 /**

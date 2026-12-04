@@ -157,6 +157,9 @@ internal fun rememberImeKeyboardCallbacks(
             onCandidateSelect = { index ->
                 service.keyRouter.selectCandidate(index)
             },
+            onCloudSuggestionSelect = {
+                service.keyRouter.selectCloudSuggestion()
+            },
             onNextCandidate = service.keyRouter::highlightNextCandidate,
             onPreviousCandidate = service.keyRouter::highlightPreviousCandidate,
             isCandidateSnapshotCurrent = { snapshot -> snapshot.hasSameSelectionSource(service.candidateState.value) },

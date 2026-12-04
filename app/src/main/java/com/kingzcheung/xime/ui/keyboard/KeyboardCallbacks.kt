@@ -17,6 +17,8 @@ data class KeyboardCallbacks(
     val onKeyPressDown: ((String) -> Unit)? = null,
     val onKeyRelease: ((String) -> Unit)? = null,
     val onCandidateSelect: (Int) -> Unit,
+    /** 点击独立云端 ☁ 推荐胶囊：直接提交云端推荐词（绝不移动本地候选顺序）。 */
+    val onCloudSuggestionSelect: (() -> Unit)? = null,
     val onNextCandidate: (com.kingzcheung.xime.service.CandidateState) -> Unit = {},
     val onPreviousCandidate: (com.kingzcheung.xime.service.CandidateState) -> Unit = {},
     val onRetryRejectedCommit: () -> Unit = {},
