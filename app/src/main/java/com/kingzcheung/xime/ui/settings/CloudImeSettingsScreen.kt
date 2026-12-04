@@ -44,6 +44,8 @@ import com.kingzcheung.xime.cloud.CloudImeSettings
 import com.kingzcheung.xime.cloud.CloudModelMode
 import com.kingzcheung.xime.cloud.CloudNetworkStats
 import com.kingzcheung.xime.cloud.CloudProvider
+import com.kingzcheung.xime.cloud.CloudWebSocketClient
+import com.kingzcheung.xime.cloud.WsConnStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,10 +59,14 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(CloudImeConfig.load(context)) }
     val stats by CloudNetworkStats.state.collectAsState()
+    val wsStatus by CloudWebSocketClient.status.collectAsState()
     var testing by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<String?>(null) }
 
     fun update(next: CloudImeSettings) {
+        if (next.provider != settings.provider || next.httpUrl != settings.httpUrl || next.httpToken != settings.httpToken) {
+            CloudWebSocketClient.disconnect()
+        }
         settings = next
         CloudImeConfig.save(context, next)
         CloudCandidateClient.resetBackoff()
@@ -184,9 +190,14 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
+                                selected = settings.provider == CloudProvider.WEBSOCKET,
+                                onClick = { update(settings.copy(provider = CloudProvider.WEBSOCKET)) },
+                                label = { Text("WebSocket") },
+                            )
+                            FilterChip(
                                 selected = settings.provider == CloudProvider.HUAWEI_FG,
                                 onClick = { update(settings.copy(provider = CloudProvider.HUAWEI_FG)) },
-                                label = { Text("华为云 FunctionGraph") },
+                                label = { Text("华为云 FG") },
                             )
                             FilterChip(
                                 selected = settings.provider == CloudProvider.GENERIC_HTTP,
@@ -237,9 +248,47 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        } else if (settings.provider == CloudProvider.WEBSOCKET) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "唤出键盘自动建立异步多路复用 WSS 长连接（0 冷启动，适用于自建服务器 + Cloudflare Tunnel）。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Text(
+                                text = "长连接状态：${wsStatus.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (wsStatus) {
+                                    WsConnStatus.CONNECTED -> MaterialTheme.colorScheme.primary
+                                    WsConnStatus.ERROR -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            OutlinedTextField(
+                                value = settings.httpUrl,
+                                onValueChange = { update(settings.copy(httpUrl = it)) },
+                                label = { Text("WebSocket 地址（wss://.../ws）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = settings.httpToken,
+                                onValueChange = { update(settings.copy(httpToken = it)) },
+                                label = { Text("Bearer Token（鉴权密钥）") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         } else {
                             Text(
-                                text = "适用于阿里云 FC 3.0 默认域名（*.fcapp.run）或自建 cyime_cloud_server。",
+                                text = "适用于阿里云 FC 3.0 默认域名（*.fcapp.run）或自建 cyime_cloud_server HTTP 接口。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

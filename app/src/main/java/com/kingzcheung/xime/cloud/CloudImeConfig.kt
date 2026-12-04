@@ -18,17 +18,18 @@ enum class CloudModelMode(val id: String, val label: String, val description: St
 }
 
 enum class CloudProvider(val id: String, val label: String) {
+    WEBSOCKET("websocket", "WebSocket 长连接（自建 / Cloudflare Tunnel）"),
     HUAWEI_FG("huawei_fg", "华为云 FunctionGraph（免备案 AK/SK 直调）"),
     GENERIC_HTTP("generic_http", "通用 HTTP 接口（阿里云 FC / 自建服务器）");
 
     companion object {
-        fun of(id: String?): CloudProvider = entries.firstOrNull { it.id == id } ?: HUAWEI_FG
+        fun of(id: String?): CloudProvider = entries.firstOrNull { it.id == id } ?: WEBSOCKET
     }
 }
 
 data class CloudImeSettings(
     val mode: CloudModelMode = CloudModelMode.OFF,
-    val provider: CloudProvider = CloudProvider.HUAWEI_FG,
+    val provider: CloudProvider = CloudProvider.WEBSOCKET,
     val huaweiRegion: String = "cn-north-4",
     val huaweiProjectId: String = "",
     val huaweiFunctionUrn: String = "",
@@ -43,6 +44,11 @@ data class CloudImeSettings(
 
     val isConfigured: Boolean
         get() = when (provider) {
+            CloudProvider.WEBSOCKET ->
+                httpUrl.startsWith("wss://", ignoreCase = true) ||
+                    httpUrl.startsWith("ws://", ignoreCase = true) ||
+                    httpUrl.startsWith("https://", ignoreCase = true) ||
+                    httpUrl.startsWith("http://", ignoreCase = true)
             CloudProvider.HUAWEI_FG ->
                 huaweiRegion.isNotBlank() &&
                     huaweiProjectId.isNotBlank() &&

@@ -58,6 +58,13 @@ public:
             for (int i = 0; i < count; ++i) fn(i);
             return;
         }
+        // Thread-safe concurrent fallback: if another request currently owns the worker pool,
+        // execute inline on the caller thread without blocking or racing on cur_task_.
+        std::unique_lock<std::mutex> call_lk(call_mu_, std::try_to_lock);
+        if (!call_lk.owns_lock()) {
+            for (int i = 0; i < count; ++i) fn(i);
+            return;
+        }
         int total_threads = size();
         if (count < total_threads) total_threads = count;
         std::atomic<int> next{0};
@@ -110,6 +117,7 @@ private:
     }
 
     std::vector<std::thread> workers_;
+    std::mutex call_mu_;
     std::mutex mu_;
     std::condition_variable cv_;
     bool stop_ = false;

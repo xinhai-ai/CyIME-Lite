@@ -350,4 +350,16 @@ class CloudImeClientTest {
         assertTrue(restored.snapshot().recentLogs.isEmpty())
         assertEquals(15L, restored.snapshot().totalRequests)
     }
+
+    @Test
+    fun `websocket client computes RFC 6455 accept key and normalizes URLs`() {
+        // RFC 6455 section 1.3 official test vector
+        assertEquals(
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+            CloudWebSocketClient.computeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="),
+        )
+        assertEquals("wss://cyime.linxia.dev/ws", CloudWebSocketClient.normalizeWsUrl("https://cyime.linxia.dev/ws"))
+        assertEquals("ws://127.0.0.1:18924/ws", CloudWebSocketClient.normalizeWsUrl("http://127.0.0.1:18924/ws"))
+        assertEquals("wss://cyime.linxia.dev/ws", CloudWebSocketClient.normalizeWsUrl("wss://cyime.linxia.dev/ws"))
+    }
 }

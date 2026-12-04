@@ -70,8 +70,16 @@ std::vector<std::string> split_syllables(const std::string& preedit) {
     return out;
 }
 
-std::string json_error(const std::string& msg) {
-    return "{\"ok\":false,\"error\":" + cyime_json::quote(msg) + "}";
+std::string id_prefix(const cyime_json::Value& req) {
+    const auto* idv = req.get("id");
+    if (!idv) return "";
+    if (idv->is_str()) return "\"id\":" + cyime_json::quote(idv->str) + ",";
+    if (idv->is_num()) return "\"id\":" + std::to_string(static_cast<long long>(idv->num)) + ",";
+    return "";
+}
+
+std::string json_error(const std::string& msg, const std::string& id_pfx = "") {
+    return "{" + id_pfx + "\"ok\":false,\"error\":" + cyime_json::quote(msg) + "}";
 }
 
 char* dup_str(const std::string& s) {
@@ -94,22 +102,27 @@ std::string handle_request(const std::string& req_str) {
         return json_error("invalid json request");
     }
 
+    std::string id_pfx = id_prefix(req);
     std::string op = req.get_str("op", "infer");
     std::string mode = req.get_str("mode", "tongbian");
 
-    if (op == "warmup" || op == "ping") {
+    if (op == "ping") {
+        return "{" + id_pfx + "\"ok\":true,\"op\":\"ping\",\"elapsed_ms\":" + std::to_string(elapsed_ms()) + "}";
+    }
+
+    if (op == "warmup") {
         std::vector<std::string> loaded;
         std::string err;
         if (mode == "tongbian" || mode == "both") {
-            if (!ensure_tongbian(err)) return json_error(err);
+            if (!ensure_tongbian(err)) return json_error(err, id_pfx);
             loaded.push_back("tongbian");
         }
         if (mode == "zhiyi" || mode == "both") {
-            if (!ensure_zhiyi(err)) return json_error(err);
+            if (!ensure_zhiyi(err)) return json_error(err, id_pfx);
             loaded.push_back("zhiyi");
         }
         std::ostringstream oss;
-        oss << "{\"ok\":true,\"op\":\"warmup\",\"loaded\":[";
+        oss << "{" << id_pfx << "\"ok\":true,\"op\":\"warmup\",\"loaded\":[";
         for (size_t i = 0; i < loaded.size(); ++i) {
             if (i > 0) oss << ",";
             oss << cyime_json::quote(loaded[i]);
@@ -119,7 +132,7 @@ std::string handle_request(const std::string& req_str) {
     }
 
     if (op != "infer") {
-        return json_error("unknown op: " + op);
+        return json_error("unknown op: " + op, id_pfx);
     }
 
     std::string pinyin = req.get_str("pinyin");
@@ -143,8 +156,8 @@ std::string handle_request(const std::string& req_str) {
 
     // 1. Run Hanzhang Tongbian when mode is "tongbian" or "both"
     if (mode == "tongbian" || mode == "both") {
-        if (pinyin.empty()) return json_error("pinyin is required for tongbian");
-        if (!ensure_tongbian(err)) return json_error(err);
+        if (pinyin.empty()) return json_error("pinyin is required for tongbian", id_pfx);
+        if (!ensure_tongbian(err)) return json_error(err, id_pfx);
         auto res = state().tongbian.convert(pinyin, beam, max_chars);
         for (const auto& c : res) generated.push_back(c.text);
         if (!generated.empty()) best = generated[0];
@@ -152,7 +165,7 @@ std::string handle_request(const std::string& req_str) {
 
     // 2. Run Zhiyi when mode is "zhiyi" or "both"
     if (mode == "zhiyi" || mode == "both") {
-        if (!ensure_zhiyi(err)) return json_error(err);
+        if (!ensure_zhiyi(err)) return json_error(err, id_pfx);
 
         // Build candidate pool: in "both" mode, include only Tongbian's #1 generated sentence
         // (do NOT inject Tongbian's weaker runner-ups like generated[1] to pollute reranking)
@@ -183,7 +196,7 @@ std::string handle_request(const std::string& req_str) {
             if (!typed.empty()) {
                 std::vector<float> zy_scores;
                 if (!state().zhiyi.score(context, typed, pool, zy_scores, err)) {
-                    if (mode == "zhiyi") return json_error(err);
+                    if (mode == "zhiyi") return json_error(err, id_pfx);
                 } else {
                     std::vector<float> final_scores = zy_scores;
 
@@ -234,7 +247,7 @@ std::string handle_request(const std::string& req_str) {
     }
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"mode\":" << cyime_json::quote(mode)
+    oss << "{" << id_pfx << "\"ok\":true,\"mode\":" << cyime_json::quote(mode)
         << ",\"best\":" << cyime_json::quote(best) << ",\"generated\":[";
     for (size_t i = 0; i < generated.size(); ++i) {
         if (i > 0) oss << ",";

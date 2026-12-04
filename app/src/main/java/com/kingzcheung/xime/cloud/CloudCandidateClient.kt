@@ -70,11 +70,38 @@ object CloudCandidateClient {
         activeWarmup.set(deferred)
     }
 
-    /** 键盘弹起时后台静默预热云函数实例（节流 2 分钟，不阻塞任何输入）。 */
+    private fun usesWebSocket(settings: CloudImeSettings): Boolean =
+        settings.provider == CloudProvider.WEBSOCKET ||
+            (settings.provider == CloudProvider.GENERIC_HTTP &&
+                (settings.httpUrl.startsWith("wss://", ignoreCase = true) ||
+                    settings.httpUrl.startsWith("ws://", ignoreCase = true)))
+
+    /** 键盘弹起时后台静默预热/建立长连接（不阻塞任何输入）。 */
     fun warmupIfNeeded(settings: CloudImeSettings) {
         if (!settings.isActive) return
         val now = SystemClock.uptimeMillis()
         if (now < backoffUntil.get()) return
+
+        // WebSocket 模式：键盘唤出即立刻建立/复用长连接（已连接则 0 ms 跳过，未连接则立刻后台握手）
+        if (usesWebSocket(settings)) {
+            if (CloudWebSocketClient.isConnected) return
+            val t0 = SystemClock.elapsedRealtime()
+            val ok = CloudWebSocketClient.ensureConnected(settings.httpUrl, settings.httpToken)
+            val rtt = SystemClock.elapsedRealtime() - t0
+            CloudNetworkStats.recordWarmup(
+                logEntry = CloudCallLogEntry(
+                    timestampMs = System.currentTimeMillis(),
+                    op = "warmup",
+                    mode = settings.mode.id,
+                    ok = ok,
+                    roundTripMs = rtt,
+                    error = if (ok) "" else "WS 握手失败",
+                )
+            )
+            if (ok) consecutiveFailures.set(0L)
+            return
+        }
+
         val prev = lastWarmupAt.get()
         if (prev != 0L && now - prev < WARMUP_COOLDOWN_MS) return
         if (!lastWarmupAt.compareAndSet(prev, now)) return
@@ -139,7 +166,7 @@ object CloudCandidateClient {
 
         val trimmedContext = if (settings.sendContext && contextBefore.isNotEmpty()) contextBefore.takeLast(32) else ""
         val sentLocalCands = localCandidates.take(8)
-        val payload = JSONObject().apply {
+        val payloadObj = JSONObject().apply {
             put("op", "infer")
             put("mode", settings.mode.id)
             put("pinyin", pinyin)
@@ -153,11 +180,20 @@ object CloudCandidateClient {
                 put("candidates", arr)
             }
             put("beam", beam)
-        }.toString()
+        }
 
         val t0 = SystemClock.elapsedRealtime()
         return try {
-            val raw = postJson(settings, payload, connectMs = CONNECT_TIMEOUT_MS, readMs = readTimeoutMs)
+            val raw = if (usesWebSocket(settings)) {
+                CloudWebSocketClient.sendRequest(
+                    url = settings.httpUrl,
+                    token = settings.httpToken,
+                    payload = payloadObj,
+                    readTimeoutMs = readTimeoutMs,
+                )
+            } else {
+                postJson(settings, payloadObj.toString(), connectMs = CONNECT_TIMEOUT_MS, readMs = readTimeoutMs)
+            }
             val rtt = SystemClock.elapsedRealtime() - t0
             val parsed = parseResponse(raw, rtt)
             CloudNetworkStats.recordInfer(
@@ -243,7 +279,7 @@ object CloudCandidateClient {
                 urlStr = signed.url
                 headers = signed.headers
             }
-            CloudProvider.GENERIC_HTTP -> {
+            CloudProvider.WEBSOCKET, CloudProvider.GENERIC_HTTP -> {
                 urlStr = settings.httpUrl
                 val map = linkedMapOf("Content-Type" to "application/json; charset=utf-8")
                 if (settings.httpToken.isNotBlank()) {
