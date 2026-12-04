@@ -68,8 +68,15 @@ class CloudImeClientTest {
             best = "我想学好Rust",
             generated = listOf("我想学好Rust"),
         )
-        // Stale revision rejected
-        assertNull(CloudCandidateClient.mergeIntoState(base, expectedRevision = 9L, expectedInput = "woxiangxuehaorust", response = resp))
+        // Stale input or rolled-back revision rejected
+        assertNull(CloudCandidateClient.mergeIntoState(base, expectedRevision = 11L, expectedInput = "woxiangxuehaorust", response = resp))
+        assertNull(CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehao", response = resp))
+        // Omission revision bump (+1) with identical inputText still merges cleanly
+        val afterOmission = base.copy(engineRevision = 11L)
+        val mergedAfterOmission = CloudCandidateClient.mergeIntoState(afterOmission, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = resp)
+        assertNotNull(mergedAfterOmission)
+        assertEquals("我想学好Rust", mergedAfterOmission!!.candidates[1])
+        assertEquals("☁", mergedAfterOmission.candidateComments[1])
         // Fresh revision accepted: keeps slot 0 intact, inserts cloud candidate at slot 1
         val merged = CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = resp)
         assertNotNull(merged)
@@ -78,6 +85,12 @@ class CloudImeClientTest {
         assertEquals(CandidateAction.engine(0), merged.candidateActions[0])
         assertEquals(CandidateAction.plugin("我想学好Rust"), merged.candidateActions[1])
         assertEquals(CandidateAction.engine(1), merged.candidateActions[2])
+
+        // When cloud agrees with slot 0, tags slot 0 with ☁
+        val agreedResp = CloudInferResponse(ok = true, mode = "both", best = "我想学好如斯", generated = listOf("我想学好如斯"))
+        val mergedAgreed = CloudCandidateClient.mergeIntoState(base, expectedRevision = 10L, expectedInput = "woxiangxuehaorust", response = agreedResp)
+        assertNotNull(mergedAgreed)
+        assertEquals(listOf("☁", ""), mergedAgreed!!.candidateComments)
     }
 
     @Test

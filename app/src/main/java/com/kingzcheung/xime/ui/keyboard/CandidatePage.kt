@@ -381,7 +381,9 @@ private fun CandidatePageContent(
                     }
                     val candidateRows = remember(state.candidates, rowWidthUnits, showComments) {
                         // Only layout measurements omit annotations; selection keeps the original entry.
-                        val all = state.candidates.map { RimeCandidate(it.text, if (showComments) it.comment else "") }
+                        val all = state.candidates.map {
+                            RimeCandidate(it.text, visibleCandidateComment(it.comment, showComments))
+                        }
                         ExpandedCandidatePager.flowRows(all.indices.toList(), all, rowWidthUnits)
                             .map { row -> row.map { state.candidates[it] } }
                     }
@@ -406,7 +408,7 @@ private fun CandidatePageContent(
                                     CandidatePageItem(
                                         entry = entry,
                                         textSizeSp = candidateTextSize,
-                                        showComment = showComments,
+                                        showComment = showComments || entry.comment == CLOUD_CANDIDATE_BADGE,
                                         onClick = { callbacks.onCandidateSelect(entry) },
                                         onLongClick = { callbacks.onCandidateLongPress?.invoke(entry) },
                                         textColor = state.textColor,

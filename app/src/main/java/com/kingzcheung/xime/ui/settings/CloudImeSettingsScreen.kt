@@ -148,6 +148,9 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                                 if (stats.avgServerMs > 0L) {
                                     append("\n云端推理均值 ${stats.avgServerMs} ms（P95/P99 基于最近 ${stats.sampleCount} 次）")
                                 }
+                                if (stats.lastError.isNotBlank()) {
+                                    append("\n最近错误：${stats.lastError}")
+                                }
                             }
                             Text(
                                 text = detail,
@@ -190,7 +193,7 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
 
                         if (settings.provider == CloudProvider.HUAWEI_FG) {
                             Text(
-                                text = "直调 FunctionGraph 原生 invocations 接口（免域名、免备案、免 APIG），建议使用仅授予 fgs:function:invoke 权限的 IAM 子账号 AK/SK。",
+                                text = "直调 FunctionGraph 原生 invocations 接口（免域名、免备案、免 APIG），建议使用仅授予 functiongraph:function:invoke 权限的 IAM 子账号 AK/SK。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -303,6 +306,7 @@ fun CloudImeSettingsScreen(onBack: () -> Unit) {
                                                     listOf("我想学好如斯", "我想学好入司")
                                                 },
                                                 ignoreBackoff = true,
+                                                readTimeoutMs = 8000,
                                             )
                                         }
                                         testing = false

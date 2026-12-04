@@ -82,6 +82,7 @@ object CloudCandidateClient {
         localCandidates: List<String>,
         beam: Int = 3,
         ignoreBackoff: Boolean = false,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): CloudInferResponse {
         if (!settings.isActive) return CloudInferResponse(ok = false, error = "未启用或未配置云端参数")
         val now = SystemClock.uptimeMillis()
@@ -107,13 +108,14 @@ object CloudCandidateClient {
 
         val t0 = SystemClock.elapsedRealtime()
         return try {
-            val raw = postJson(settings, payload, connectMs = CONNECT_TIMEOUT_MS, readMs = READ_TIMEOUT_MS)
+            val raw = postJson(settings, payload, connectMs = CONNECT_TIMEOUT_MS, readMs = readTimeoutMs)
             val rtt = SystemClock.elapsedRealtime() - t0
             val parsed = parseResponse(raw, rtt)
             CloudNetworkStats.recordInfer(
                 ok = parsed.ok,
                 rttMs = rtt,
                 serverElapsedMs = parsed.serverElapsedMs,
+                error = parsed.error,
             )
             if (parsed.ok) {
                 consecutiveFailures.set(0L)
@@ -124,12 +126,13 @@ object CloudCandidateClient {
             parsed
         } catch (e: Exception) {
             val rtt = SystemClock.elapsedRealtime() - t0
-            CloudNetworkStats.recordInfer(ok = false, rttMs = rtt)
+            val errMsg = e.message ?: e.javaClass.simpleName
+            CloudNetworkStats.recordInfer(ok = false, rttMs = rtt, error = errMsg)
             recordFailure()
             CloudInferResponse(
                 ok = false,
                 roundTripMs = rtt,
-                error = e.message ?: e.javaClass.simpleName,
+                error = errMsg,
             )
         }
     }
@@ -258,7 +261,8 @@ object CloudCandidateClient {
         response: CloudInferResponse,
     ): CandidateState? {
         if (!response.ok) return null
-        if (current.engineRevision != expectedRevision || current.inputText != expectedInput) return null
+        // 允许同编码下的停顿纠错（omission）推进 engineRevision，但严格拒绝旧版本、换码或已翻页状态
+        if (current.engineRevision < expectedRevision || current.inputText != expectedInput || current.hasPrevPage) return null
         if (!current.isComposing || current.candidates.isEmpty()) return null
 
         val origCands = current.candidates
@@ -306,27 +310,38 @@ object CloudCandidateClient {
         when (response.mode) {
             CloudModelMode.TONGBIAN.id -> {
                 val topGen = response.generated.firstOrNull { it.isNotBlank() } ?: return null
-                if (topGen == origCands.firstOrNull()) return null
-                // 保持第 1 候选不变（防抢手误上屏），将云端通变整句插入第 2 位
-                addExisting(origCands[0])
-                addGenerated(topGen)
+                if (topGen == origCands.firstOrNull()) {
+                    // 云端整句与本地首位一致：直接在首位标 ☁ 确认
+                    addExisting(origCands[0], tag = "☁")
+                } else {
+                    // 保持第 1 候选不变（防抢手误上屏），将云端通变整句插入第 2 位
+                    addExisting(origCands[0])
+                    addGenerated(topGen)
+                }
                 for (i in 1 until origCands.size) addExisting(origCands[i])
             }
             CloudModelMode.ZHIYI.id -> {
                 if (response.reranked.isEmpty()) return null
                 val topChoice = response.reranked.firstOrNull { it in origByText } ?: return null
-                if (topChoice == origCands.firstOrNull()) return null
-                // 知意按前文将最匹配候选提到第 2 位（带 ☁ 标），不破坏首位肌肉记忆
-                addExisting(origCands[0])
-                addExisting(topChoice, tag = "☁")
+                if (topChoice == origCands.firstOrNull()) {
+                    addExisting(origCands[0], tag = "☁")
+                } else {
+                    // 知意按前文将最匹配候选提到第 2 位（带 ☁ 标），不破坏首位肌肉记忆
+                    addExisting(origCands[0])
+                    addExisting(topChoice, tag = "☁")
+                }
                 for (c in response.reranked) addExisting(c)
                 for (c in origCands) addExisting(c)
             }
             CloudModelMode.BOTH.id -> {
                 val best = response.best.ifBlank { response.generated.firstOrNull().orEmpty() }
                 if (best.isBlank()) return null
-                addExisting(origCands[0])
-                if (best != origCands[0]) addGenerated(best)
+                if (best == origCands[0]) {
+                    addExisting(origCands[0], tag = "☁")
+                } else {
+                    addExisting(origCands[0])
+                    addGenerated(best)
+                }
                 response.generated.firstOrNull()?.let { if (it != best && it != origCands[0]) addGenerated(it) }
                 for (c in response.reranked) addExisting(c)
                 for (c in origCands) addExisting(c)

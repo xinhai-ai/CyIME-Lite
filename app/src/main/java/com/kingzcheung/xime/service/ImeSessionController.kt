@@ -55,7 +55,10 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
     private var omissionRevision = 0L
     private val omissionPause = OmissionPause()
     private var cloudJob: kotlinx.coroutines.Job? = null
-    private var cloudRevision = 0L
+    private var cloudActiveSessionId = -1L
+    private var cloudActiveInput = ""
+    private var cloudCachedInput = ""
+    private var cloudCachedResponse: com.kingzcheung.xime.cloud.CloudInferResponse? = null
     /** 上一帧九键编码属于哪个输入框和方案；只有同一个才能借上一帧的字母编码，见 [com.kingzcheung.xime.rime.t9RawPreedit]。 */
     private var t9PreeditOwner: Pair<Long, String>? = null
 
@@ -130,25 +133,61 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
      */
     private fun scheduleCloudEnhancement(ascii: Boolean) {
         val state = service.candidateState.value
-        if (state.engineRevision == cloudRevision) return
-        cloudRevision = state.engineRevision
-        cloudJob?.cancel()
+        val sessionId = service.uiState.value.inputSessionId
 
         if (ascii || !service.isChineseMode || !state.isComposing || state.hasPrevPage ||
             state.candidates.isEmpty() ||
             com.kingzcheung.xime.settings.IncognitoState.active ||
             com.kingzcheung.xime.settings.IncognitoState.passwordField ||
             com.kingzcheung.xime.settings.IncognitoState.sensitiveEditor
-        ) return
+        ) {
+            cloudJob?.cancel()
+            cloudJob = null
+            cloudActiveInput = ""
+            cloudCachedInput = ""
+            cloudCachedResponse = null
+            return
+        }
 
         val cloud = com.kingzcheung.xime.cloud.CloudImeConfig.load(service)
         if (!cloud.isActive) return
 
         val input = state.inputText
         val minLen = if (cloud.mode == com.kingzcheung.xime.cloud.CloudModelMode.ZHIYI) 3 else 5
-        if (input.length !in minLen..64 || !input.all { it in 'a'..'z' }) return
+        if (input.length !in minLen..64 || !input.all { it in 'a'..'z' }) {
+            cloudJob?.cancel()
+            cloudJob = null
+            cloudActiveInput = ""
+            cloudCachedInput = ""
+            cloudCachedResponse = null
+            return
+        }
 
-        val sessionId = service.uiState.value.inputSessionId
+        // 同会话同编码下的刷新（例如停顿纠错 omission 触发 updateUI）：
+        // 1) 若已有本编码的云端结果，立刻重新合并，避免 ☁ 候选被覆盖；
+        // 2) 若请求仍在途，保持等待，不取消也不重复发请求。
+        if (sessionId == cloudActiveSessionId && input == cloudActiveInput) {
+            val cached = cloudCachedResponse
+            if (cached != null && cloudCachedInput == input) {
+                val remerged = com.kingzcheung.xime.cloud.CloudCandidateClient.mergeIntoState(
+                    current = state,
+                    expectedRevision = 0L,
+                    expectedInput = input,
+                    response = cached,
+                )
+                if (remerged != null) {
+                    service.candidateState.value = remerged
+                }
+            }
+            return
+        }
+
+        cloudJob?.cancel()
+        cloudActiveSessionId = sessionId
+        cloudActiveInput = input
+        cloudCachedInput = ""
+        cloudCachedResponse = null
+
         val expectedRev = state.engineRevision
         val preedit = state.preeditText
         val localCands = state.candidates.take(8)
@@ -157,8 +196,9 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             kotlinx.coroutines.delay(cloud.debounceMs.toLong())
             val live = service.candidateState.value
             if (service.uiState.value.inputSessionId != sessionId ||
-                live.engineRevision != expectedRev ||
+                !live.isComposing ||
                 live.inputText != input ||
+                live.hasPrevPage ||
                 service.inputCommands.hasPendingCommands
             ) return@launch
 
@@ -179,7 +219,11 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 )
             }
 
-            if (service.uiState.value.inputSessionId != sessionId) return@launch
+            if (service.uiState.value.inputSessionId != sessionId || cloudActiveInput != input) return@launch
+            if (resp.ok) {
+                cloudCachedInput = input
+                cloudCachedResponse = resp
+            }
             val merged = com.kingzcheung.xime.cloud.CloudCandidateClient.mergeIntoState(
                 current = service.candidateState.value,
                 expectedRevision = expectedRev,

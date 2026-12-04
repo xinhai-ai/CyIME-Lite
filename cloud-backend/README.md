@@ -37,7 +37,7 @@ chmod +x build_and_pack.sh
    - 上传代码：由于包含模型权重 > 40 MB，将 `dist/fg-both.zip` 上传至同区域华为云 OBS 桶，在函数代码页选「OBS 链接上传」（部署完即可从 OBS 删除 zip，OBS 存储费为 0）。
    - **不要创建任何 APIG 触发器**（避开收费的 APIG 专享版）。
 2. **创建最小权限 IAM 子账号**：
-   - 在华为云 IAM 新建子用户，仅授予自定义策略：允许对该函数 URN 执行 `fgs:function:invoke`。
+   - 在华为云 IAM 新建子用户，仅授予自定义策略：允许执行 `functiongraph:function:invoke`。
    - 为该子用户创建 **AK / SK**，记录你的 **Region**（如 `cn-north-4`）、**Project ID** 与 **Function URN**。
 3. **在 CyIME Lite 手机端配置**：
    - 打开 **设置 › 云端增强（含章·通变 / 知意）**，选择 `华为云 FunctionGraph`，填入 Region / Project ID / Function URN / AK / SK。

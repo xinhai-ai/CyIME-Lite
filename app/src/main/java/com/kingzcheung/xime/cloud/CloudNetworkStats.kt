@@ -16,6 +16,7 @@ data class CloudNetworkStatsSnapshot(
     val p99LatencyMs: Long = 0L,
     val avgServerMs: Long = 0L,
     val sampleCount: Int = 0,
+    val lastError: String = "",
 )
 
 /**
@@ -32,14 +33,16 @@ internal class CloudStatsAccumulator(
     private var totalRttMs: Long = 0L
     private var totalServerMs: Long = 0L
     private var serverSampleCount: Long = 0L
+    private var lastError: String = ""
 
     private val ring = LongArray(maxSamples)
     private var ringSize: Int = 0
     private var ringHead: Int = 0
 
-    fun recordInfer(ok: Boolean, rttMs: Long, serverElapsedMs: Long = 0L) {
+    fun recordInfer(ok: Boolean, rttMs: Long, serverElapsedMs: Long = 0L, error: String = "") {
         if (ok) {
             inferSuccess++
+            lastError = ""
             val safeRtt = rttMs.coerceAtLeast(0L)
             totalRttMs += safeRtt
             ring[ringHead] = safeRtt
@@ -51,6 +54,7 @@ internal class CloudStatsAccumulator(
             }
         } else {
             inferFailed++
+            if (error.isNotBlank()) lastError = error.take(120)
         }
     }
 
@@ -65,6 +69,7 @@ internal class CloudStatsAccumulator(
         totalRttMs = 0L
         totalServerMs = 0L
         serverSampleCount = 0L
+        lastError = ""
         ringSize = 0
         ringHead = 0
     }
@@ -99,6 +104,7 @@ internal class CloudStatsAccumulator(
             p99LatencyMs = p99,
             avgServerMs = avgSrv,
             sampleCount = ringSize,
+            lastError = lastError,
         )
     }
 
@@ -221,12 +227,12 @@ object CloudNetworkStats {
         return synchronized(lock) { accumulator.snapshot() }
     }
 
-    fun recordInfer(ok: Boolean, rttMs: Long, serverElapsedMs: Long = 0L) {
+    fun recordInfer(ok: Boolean, rttMs: Long, serverElapsedMs: Long = 0L, error: String = "") {
         val snap: CloudNetworkStatsSnapshot
         val raw: CloudStatsAccumulator.RawCounters
         val csv: String
         synchronized(lock) {
-            accumulator.recordInfer(ok = ok, rttMs = rttMs, serverElapsedMs = serverElapsedMs)
+            accumulator.recordInfer(ok = ok, rttMs = rttMs, serverElapsedMs = serverElapsedMs, error = error)
             snap = accumulator.snapshot()
             raw = accumulator.rawCounters()
             csv = accumulator.exportSamplesCsv()

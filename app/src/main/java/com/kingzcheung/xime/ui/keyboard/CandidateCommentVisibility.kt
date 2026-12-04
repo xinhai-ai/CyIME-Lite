@@ -39,6 +39,18 @@ internal fun candidateCommentsVisible(
     return widthDp >= 480f * textScale
 }
 
+/** 云端候选角标：仅 1 个字符，不受「窄屏自动隐藏拼音注释」影响，保证手机候选栏能看到 ☁ 标记。 */
+internal const val CLOUD_CANDIDATE_BADGE = "☁"
+
+internal fun visibleCandidateComment(comment: String, commentsShown: Boolean): String =
+    if (commentsShown || comment == CLOUD_CANDIDATE_BADGE) comment else ""
+
+internal fun visibleCandidateComments(comments: List<String>, commentsShown: Boolean): List<String> {
+    if (commentsShown) return comments
+    if (comments.none { it == CLOUD_CANDIDATE_BADGE }) return emptyList()
+    return comments.map { if (it == CLOUD_CANDIDATE_BADGE) it else "" }
+}
+
 /** 纠错标出的读音也是注释：注释不显示（隐藏，或「自动」时候选栏太窄）就不显示，免得只有纠错候选冒出拼音。 */
 internal fun shownCorrections(corrections: Map<String, String>, commentsShown: Boolean): Map<String, String> =
     if (commentsShown) corrections else emptyMap()
