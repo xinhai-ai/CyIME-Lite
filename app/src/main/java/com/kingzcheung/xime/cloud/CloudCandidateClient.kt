@@ -4,6 +4,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.kingzcheung.xime.service.CandidateAction
 import com.kingzcheung.xime.service.CandidateState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -12,6 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class CloudInferResponse(
     val ok: Boolean,
@@ -35,22 +38,39 @@ data class CloudInferResponse(
  */
 object CloudCandidateClient {
     private const val TAG = "CloudCandidateClient"
-    private const val CONNECT_TIMEOUT_MS = 1800
-    private const val READ_TIMEOUT_MS = 2500
-    private const val WARMUP_TIMEOUT_MS = 6000
-    private const val WARMUP_COOLDOWN_MS = 180_000L
+    private const val CONNECT_TIMEOUT_MS = 2500
+    private const val READ_TIMEOUT_MS = 4000
+    private const val WARMUP_TIMEOUT_MS = 8000
+    private const val WARMUP_COOLDOWN_MS = 120_000L
     private const val FAILURE_BACKOFF_MS = 30_000L
 
     private val lastWarmupAt = AtomicLong(0L)
     private val consecutiveFailures = AtomicLong(0L)
     private val backoffUntil = AtomicLong(0L)
+    private val activeWarmup = AtomicReference<CompletableDeferred<Boolean>?>(null)
 
     fun resetBackoff() {
         consecutiveFailures.set(0L)
         backoffUntil.set(0L)
     }
 
-    /** 键盘弹起时后台静默预热云函数实例（节流 3 分钟，不阻塞任何输入）。 */
+    /**
+     * 若当前有后台预热正在冷启动，则可取消地等待其完成（避免并发拉起第 2 个冷实例导致 timeout）。
+     * - 无在途预热：立即返回 true；
+     * - 预热成功完成：返回 true，后续推理直接复用已热实例与 Keep-Alive 长连接；
+     * - 预热失败或超时：返回 false，调用方跳过本次推理（不记入失败）。
+     */
+    suspend fun awaitWarmupIfRunning(maxWaitMs: Long = 5000L): Boolean {
+        val pending = activeWarmup.get() ?: return true
+        if (pending.isCompleted) return pending.getCompleted()
+        return withTimeoutOrNull(maxWaitMs) { pending.await() } ?: false
+    }
+
+    internal fun setActiveWarmupForTest(deferred: CompletableDeferred<Boolean>?) {
+        activeWarmup.set(deferred)
+    }
+
+    /** 键盘弹起时后台静默预热云函数实例（节流 2 分钟，不阻塞任何输入）。 */
     fun warmupIfNeeded(settings: CloudImeSettings) {
         if (!settings.isActive) return
         val now = SystemClock.uptimeMillis()
@@ -59,17 +79,27 @@ object CloudCandidateClient {
         if (prev != 0L && now - prev < WARMUP_COOLDOWN_MS) return
         if (!lastWarmupAt.compareAndSet(prev, now)) return
 
+        val gate = CompletableDeferred<Boolean>()
+        if (!activeWarmup.compareAndSet(null, gate)) return
+
         val body = JSONObject()
             .put("op", "warmup")
             .put("mode", settings.mode.id)
             .toString()
         CloudNetworkStats.recordWarmup()
-        runCatching {
-            postJson(settings, body, connectMs = 2500, readMs = WARMUP_TIMEOUT_MS)
-        }.onSuccess {
+        var succeeded = false
+        try {
+            postJson(settings, body, connectMs = CONNECT_TIMEOUT_MS, readMs = WARMUP_TIMEOUT_MS)
             consecutiveFailures.set(0L)
-        }.onFailure {
-            Log.d(TAG, "warmup skipped: ${it.message}")
+            lastWarmupAt.set(SystemClock.uptimeMillis())
+            succeeded = true
+        } catch (e: Exception) {
+            // 预热失败时恢复节流时间戳，下次弹键盘可重试
+            lastWarmupAt.compareAndSet(now, prev)
+            Log.d(TAG, "warmup skipped: ${e.message}")
+        } finally {
+            gate.complete(succeeded)
+            activeWarmup.compareAndSet(gate, null)
         }
     }
 
@@ -120,6 +150,7 @@ object CloudCandidateClient {
             if (parsed.ok) {
                 consecutiveFailures.set(0L)
                 backoffUntil.set(0L)
+                lastWarmupAt.set(SystemClock.uptimeMillis())
             } else {
                 recordFailure()
             }

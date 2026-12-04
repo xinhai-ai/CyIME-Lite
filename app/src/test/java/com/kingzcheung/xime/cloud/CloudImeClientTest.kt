@@ -174,4 +174,24 @@ class CloudImeClientTest {
         restored.reset()
         assertEquals(CloudNetworkStatsSnapshot(), restored.snapshot())
     }
+
+    @Test
+    fun `awaitWarmupIfRunning waits for active warmup and avoids duplicate cold starts`() {
+        CloudCandidateClient.setActiveWarmupForTest(null)
+        val noWarmup = kotlinx.coroutines.runBlocking { CloudCandidateClient.awaitWarmupIfRunning(maxWaitMs = 200L) }
+        assertTrue(noWarmup)
+
+        val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        CloudCandidateClient.setActiveWarmupForTest(gate)
+        try {
+            val timedOut = kotlinx.coroutines.runBlocking { CloudCandidateClient.awaitWarmupIfRunning(maxWaitMs = 40L) }
+            assertFalse(timedOut)
+
+            gate.complete(true)
+            val ready = kotlinx.coroutines.runBlocking { CloudCandidateClient.awaitWarmupIfRunning(maxWaitMs = 200L) }
+            assertTrue(ready)
+        } finally {
+            CloudCandidateClient.setActiveWarmupForTest(null)
+        }
+    }
 }

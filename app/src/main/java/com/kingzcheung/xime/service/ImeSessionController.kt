@@ -205,6 +205,10 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
 
         cloudJob = service.serviceScope.launch(Dispatchers.Main.immediate) {
             kotlinx.coroutines.delay(cloud.debounceMs.toLong())
+            // 若键盘刚弹起正在冷启动预热，先可取消地等待预热完成，再复用已热实例与长连接推理（避免并发冷启动 timeout）
+            val warmupReady = com.kingzcheung.xime.cloud.CloudCandidateClient.awaitWarmupIfRunning(maxWaitMs = 5000L)
+            if (!warmupReady) return@launch
+
             val live = service.candidateState.value
             if (service.uiState.value.inputSessionId != sessionId ||
                 !live.isComposing ||
