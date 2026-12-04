@@ -2845,11 +2845,30 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
     private suspend fun deliverCandidateCommit(pending: PendingCandidateCommit): TextCommitResult =
         pending.deliver(
             submit = { text -> withEditor {
-                if (pending.isPrivate) return@withEditor service.submitPrivateText(text, pending.caret)
-                val previousText = service.predictionManager.lastCommittedText
-                val outcome = service.submitText(text, pending.caret)
+                val previousText = if (pending.isPrivate) "" else service.predictionManager.lastCommittedText
+                val outcome = if (pending.isPrivate) {
+                    service.submitPrivateText(text, pending.caret)
+                } else {
+                    service.submitText(text, pending.caret)
+                }
                 if (outcome.accepted) {
-                    if (pending.learnSelection && previousText.isNotEmpty() && service.isChineseMode &&
+                    // 上屏确认与清空预选栏放在同一主线程帧内完成，不等后台 Rime clearQueuedComposition 往返，消除「字已上屏、候选栏顿一下才消失」。
+                    service.sessionController.cancelPendingCloudAndOmission()
+                    discardPendingCandidateCommit()
+                    service.keyboardViewModel.setCandidatePageExpanded(false)
+                    service.keyboardCallbacks?.onT9CompositionCleared?.invoke()
+                    service.t9PartialSegments.clear()
+                    service.candidateState.value = service.candidateState.value.copy(
+                        inputText = "", preeditText = "", pendingEnglishText = "",
+                        candidates = emptyList(), candidateComments = emptyList(),
+                        candidateActions = emptyList(), expandedCandidates = emptyList(),
+                        expandedCandidatesLoaded = false, isComposing = false,
+                        hasNextPage = false, hasPrevPage = false, isShowingRecentClipboard = false,
+                    )
+                    service.uiState.value = service.uiState.value.copy(
+                        t9RightCandidateSelectedCount = 0, t9SelectedCandidatePinyin = ""
+                    )
+                    if (!pending.isPrivate && pending.learnSelection && previousText.isNotEmpty() && service.isChineseMode &&
                         SettingsPreferences.isSmartPredictionEnabled(service) && AssociationManager.isInitialized()) {
                         service.predictionManager.recordInputPair(previousText.last().toString(), text)
                     }
@@ -2867,22 +2886,6 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     FileLogger.w("ImeKeyRouter", "Selected T9 phrase was committed but learning failed (missing captured code or dictionary write failure)")
                 }
                 if (it.t9) service.rimeEngine.clearQueuedT9Composition() else service.rimeEngine.clearQueuedComposition()
-                withEditor {
-                    discardPendingCandidateCommit()
-                    service.keyboardViewModel.setCandidatePageExpanded(false)
-                    service.keyboardCallbacks?.onT9CompositionCleared?.invoke()
-                    service.t9PartialSegments.clear()
-                    service.candidateState.value = service.candidateState.value.copy(
-                        inputText = "", preeditText = "", pendingEnglishText = "",
-                        candidates = emptyList(), candidateComments = emptyList(),
-                        candidateActions = emptyList(), expandedCandidates = emptyList(),
-                        expandedCandidatesLoaded = false, isComposing = false,
-                        hasNextPage = false, hasPrevPage = false, isShowingRecentClipboard = false,
-                    )
-                    service.uiState.value = service.uiState.value.copy(
-                        t9RightCandidateSelectedCount = 0, t9SelectedCandidatePinyin = ""
-                    )
-                }
             },
         )
     
@@ -3015,6 +3018,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         } else {
             val snapshot = service.candidateState.value
             if (commitHeldCandidateEnglish(snapshot, index)) return
+            service.sessionController.cancelPendingCloudAndOmission()
             postRimeJob("select") {
                 selectCandidateAsync(index, snapshot = snapshot)
             }

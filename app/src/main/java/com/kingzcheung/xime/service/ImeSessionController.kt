@@ -59,6 +59,17 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
     private var cloudActiveInput = ""
     private var cloudCachedInput = ""
     private var cloudCachedResponse: com.kingzcheung.xime.cloud.CloudInferResponse? = null
+
+    /** 点选/上屏时立刻取消未执行的停顿纠错与云端异步任务，防止抢占引擎锁或回写旧候选。 */
+    internal fun cancelPendingCloudAndOmission() {
+        omissionJob?.cancel()
+        omissionJob = null
+        cloudJob?.cancel()
+        cloudJob = null
+        cloudActiveInput = ""
+        cloudCachedInput = ""
+        cloudCachedResponse = null
+    }
     /** 上一帧九键编码属于哪个输入框和方案；只有同一个才能借上一帧的字母编码，见 [com.kingzcheung.xime.rime.t9RawPreedit]。 */
     private var t9PreeditOwner: Pair<Long, String>? = null
 
