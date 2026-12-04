@@ -1,15 +1,20 @@
 #pragma once
 
+#include "aead_chacha20_poly1305.h"
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -142,9 +147,17 @@ inline float context_entity_bonus(
  */
 class PersonalLearningStore {
 public:
-    bool load(const std::string& db_path) {
+    static constexpr const char kEncMagic[9] = {'C','Y','I','M','E','E','N','C','\x01'};
+    static constexpr size_t kMagicLen = 9;
+    static constexpr size_t kNonceLen = 12;
+    static constexpr size_t kTagLen = 16;
+
+    bool load(const std::string& db_path, const std::string& raw_key = "", bool allow_plaintext = false) {
         std::lock_guard<std::mutex> lk(mu_);
         db_path_ = db_path;
+        allow_plaintext_ = allow_plaintext;
+        has_key_ = crypto::parse_key_32(raw_key, key_);
+        locked_error_ = false;
         select_counts_.clear();
         reject_counts_.clear();
         ctx_bigrams_.clear();
@@ -153,38 +166,75 @@ public:
         dirty_writes_ = 0;
 
         if (db_path_.empty()) return false;
-        std::ifstream ifs(db_path_);
-        if (!ifs.is_open()) return false;
 
-        std::string line;
-        while (std::getline(ifs, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::vector<std::string> cols;
-            size_t start = 0;
-            while (true) {
-                size_t tab = line.find('\t', start);
-                if (tab == std::string::npos) {
-                    cols.push_back(line.substr(start));
-                    break;
+        std::string raw_file;
+        std::string legacy_tsv_path;
+        bool loaded_from_legacy_sibling = false;
+
+        if (!read_entire_file(db_path_, raw_file)) {
+            // If switching from legacy .tsv to .enc, automatically migrate sibling .tsv once.
+            if (has_key_ && db_path_.size() > 4 && db_path_.compare(db_path_.size() - 4, 4, ".enc") == 0) {
+                legacy_tsv_path = db_path_.substr(0, db_path_.size() - 4) + ".tsv";
+                if (read_entire_file(legacy_tsv_path, raw_file)) {
+                    loaded_from_legacy_sibling = true;
                 }
-                cols.push_back(line.substr(start, tab - start));
-                start = tab + 1;
             }
-            if (cols.size() < 3) continue;
-            const std::string& tag = cols[0];
-            if (tag == "S" && cols.size() >= 4) {
-                select_counts_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
-            } else if (tag == "R" && cols.size() >= 4) {
-                reject_counts_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
-            } else if (tag == "B" && cols.size() >= 4) {
-                ctx_bigrams_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
-            } else if (tag == "T" && cols.size() >= 4) {
-                typo_map_[cols[1]][cols[2]] = std::max(1, std::atoi(cols[3].c_str()));
-            } else if (tag == "W" && cols.size() >= 3) {
-                word_freq_[cols[1]] = std::max(1, std::atoi(cols[2].c_str()));
+            if (raw_file.empty()) return false;
+        }
+
+        std::string plaintext;
+        bool was_encrypted = raw_file.size() >= kMagicLen &&
+                             std::memcmp(raw_file.data(), kEncMagic, kMagicLen) == 0;
+        if (was_encrypted) {
+            if (!has_key_ || raw_file.size() < kMagicLen + kNonceLen + kTagLen) {
+                std::fprintf(stderr, "[cyime-cloud] personal DB is encrypted but key is missing or file truncated: %s\n", db_path_.c_str());
+                locked_error_ = true;
+                return false;
+            }
+            const uint8_t* ptr = reinterpret_cast<const uint8_t*>(raw_file.data());
+            const uint8_t* nonce = ptr + kMagicLen;
+            const size_t ct_len = raw_file.size() - kMagicLen - kNonceLen - kTagLen;
+            const uint8_t* ct = ptr + kMagicLen + kNonceLen;
+            const uint8_t* tag = ct + ct_len;
+            plaintext.resize(ct_len);
+            bool ok = crypto::aead_open(
+                key_.data(), nonce,
+                reinterpret_cast<const uint8_t*>(kEncMagic), kMagicLen,
+                ct, ct_len, tag,
+                reinterpret_cast<uint8_t*>(plaintext.data()));
+            if (!ok) {
+                crypto::secure_zero(plaintext.data(), plaintext.size());
+                std::fprintf(stderr, "[cyime-cloud] personal DB authentication failed (wrong PERSONAL_DB_KEY or corrupted): %s\n", db_path_.c_str());
+                locked_error_ = true;
+                return false;
+            }
+        } else {
+            plaintext = std::move(raw_file);
+        }
+
+        parse_tsv_locked(plaintext);
+        crypto::secure_zero(plaintext.data(), plaintext.size());
+
+        // Auto-migrate legacy plaintext -> encrypted on startup with zero data loss.
+        if (!was_encrypted && has_key_) {
+            if (flush_locked()) {
+                if (loaded_from_legacy_sibling && !legacy_tsv_path.empty()) {
+                    secure_delete_file(legacy_tsv_path);
+                }
+                std::fprintf(stderr, "[cyime-cloud] migrated plaintext personal DB to ChaCha20-Poly1305 encrypted storage: %s\n", db_path_.c_str());
             }
         }
         return true;
+    }
+
+    bool is_encrypted() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return has_key_;
+    }
+
+    bool has_lock_error() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return locked_error_;
     }
 
     void record_select(const std::string& pinyin, const std::string& text, const std::string& context) {
@@ -323,16 +373,73 @@ public:
             << ",\"reject_pairs\":" << reject_counts_.size()
             << ",\"context_bigrams\":" << ctx_bigrams_.size()
             << ",\"typo_corrections\":" << typo_entries
-            << ",\"personal_words\":" << word_freq_.size() << "}";
+            << ",\"personal_words\":" << word_freq_.size()
+            << ",\"encrypted\":" << (has_key_ ? "true" : "false") << "}";
         return oss.str();
     }
 
     void flush() {
         std::lock_guard<std::mutex> lk(mu_);
-        maybe_flush_locked(true);
+        flush_locked();
     }
 
 private:
+    static bool read_entire_file(const std::string& path, std::string& out) {
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs.is_open()) return false;
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
+        out = oss.str();
+        return true;
+    }
+
+    static void secure_delete_file(const std::string& path) {
+        struct stat st{};
+        if (::stat(path.c_str(), &st) == 0 && st.st_size > 0) {
+            int fd = ::open(path.c_str(), O_WRONLY);
+            if (fd >= 0) {
+                std::vector<uint8_t> zeros(static_cast<size_t>(st.st_size), 0);
+                ssize_t unused = ::write(fd, zeros.data(), zeros.size());
+                (void)unused;
+                ::fsync(fd);
+                ::close(fd);
+            }
+        }
+        ::unlink(path.c_str());
+    }
+
+    void parse_tsv_locked(const std::string& content) {
+        std::istringstream iss(content);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::vector<std::string> cols;
+            size_t start = 0;
+            while (true) {
+                size_t tab = line.find('\t', start);
+                if (tab == std::string::npos) {
+                    cols.push_back(line.substr(start));
+                    break;
+                }
+                cols.push_back(line.substr(start, tab - start));
+                start = tab + 1;
+            }
+            if (cols.size() < 3) continue;
+            const std::string& tag = cols[0];
+            if (tag == "S" && cols.size() >= 4) {
+                select_counts_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
+            } else if (tag == "R" && cols.size() >= 4) {
+                reject_counts_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
+            } else if (tag == "B" && cols.size() >= 4) {
+                ctx_bigrams_[pair_key(cols[1], cols[2])] = std::max(1, std::atoi(cols[3].c_str()));
+            } else if (tag == "T" && cols.size() >= 4) {
+                typo_map_[cols[1]][cols[2]] = std::max(1, std::atoi(cols[3].c_str()));
+            } else if (tag == "W" && cols.size() >= 3) {
+                word_freq_[cols[1]] = std::max(1, std::atoi(cols[2].c_str()));
+            }
+        }
+    }
+
     static std::string sanitize_token(const std::string& s) {
         std::string out;
         out.reserve(s.size());
@@ -359,49 +466,101 @@ private:
     }
 
     void maybe_flush_locked(bool force) {
-        if (db_path_.empty()) return;
+        if (db_path_.empty() || locked_error_) return;
         dirty_writes_++;
         if (!force && dirty_writes_ < 5) return;
         dirty_writes_ = 0;
+        flush_locked();
+    }
 
-        // Ensure parent directory exists
+    bool flush_locked() {
+        if (db_path_.empty() || locked_error_) return false;
+        if (!has_key_ && !allow_plaintext_) {
+            // Fail closed: never silently dump plaintext personal typing history to disk when key is absent.
+            return false;
+        }
+
         size_t slash = db_path_.find_last_of('/');
         if (slash != std::string::npos) {
             std::string dir = db_path_.substr(0, slash);
             ::mkdir(dir.c_str(), 0700);
         }
 
-        std::string tmp_path = db_path_ + ".tmp";
-        std::ofstream ofs(tmp_path, std::ios::trunc);
-        if (!ofs.is_open()) return;
-        ofs << "# cyime-cloud personal learning v1\n";
+        std::ostringstream oss;
+        oss << "# cyime-cloud personal learning v1\n";
         for (const auto& kv : select_counts_) {
             auto p = split_key(kv.first);
-            ofs << "S\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
+            oss << "S\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
         }
         for (const auto& kv : reject_counts_) {
             auto p = split_key(kv.first);
-            ofs << "R\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
+            oss << "R\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
         }
         for (const auto& kv : ctx_bigrams_) {
             auto p = split_key(kv.first);
-            ofs << "B\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
+            oss << "B\t" << p.first << '\t' << p.second << '\t' << kv.second << '\n';
         }
         for (const auto& kv : typo_map_) {
             for (const auto& sub : kv.second) {
-                ofs << "T\t" << kv.first << '\t' << sub.first << '\t' << sub.second << '\n';
+                oss << "T\t" << kv.first << '\t' << sub.first << '\t' << sub.second << '\n';
             }
         }
         for (const auto& kv : word_freq_) {
-            ofs << "W\t" << kv.first << '\t' << kv.second << '\n';
+            oss << "W\t" << kv.first << '\t' << kv.second << '\n';
         }
-        ofs.close();
-        ::chmod(tmp_path.c_str(), 0600);
-        ::rename(tmp_path.c_str(), db_path_.c_str());
+        std::string plain = oss.str();
+
+        std::vector<uint8_t> out_bytes;
+        if (has_key_) {
+            uint8_t nonce[kNonceLen];
+            if (!crypto::csprng_bytes(nonce, kNonceLen)) {
+                crypto::secure_zero(plain.data(), plain.size());
+                return false;
+            }
+            out_bytes.resize(kMagicLen + kNonceLen + plain.size() + kTagLen);
+            std::memcpy(out_bytes.data(), kEncMagic, kMagicLen);
+            std::memcpy(out_bytes.data() + kMagicLen, nonce, kNonceLen);
+            uint8_t* ct = out_bytes.data() + kMagicLen + kNonceLen;
+            uint8_t* tag = ct + plain.size();
+            crypto::aead_seal(
+                key_.data(), nonce,
+                reinterpret_cast<const uint8_t*>(kEncMagic), kMagicLen,
+                reinterpret_cast<const uint8_t*>(plain.data()), plain.size(),
+                ct, tag);
+        } else {
+            out_bytes.assign(plain.begin(), plain.end());
+        }
+        crypto::secure_zero(plain.data(), plain.size());
+
+        std::string tmp_path = db_path_ + ".tmp";
+        int fd = ::open(tmp_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        if (fd < 0) return false;
+        ::fchmod(fd, 0600);
+        size_t written = 0;
+        while (written < out_bytes.size()) {
+            ssize_t n = ::write(fd, out_bytes.data() + written, out_bytes.size() - written);
+            if (n <= 0) {
+                ::close(fd);
+                ::unlink(tmp_path.c_str());
+                return false;
+            }
+            written += static_cast<size_t>(n);
+        }
+        ::fsync(fd);
+        ::close(fd);
+        if (::rename(tmp_path.c_str(), db_path_.c_str()) != 0) {
+            ::unlink(tmp_path.c_str());
+            return false;
+        }
+        return true;
     }
 
     mutable std::mutex mu_;
     std::string db_path_;
+    std::array<uint8_t, 32> key_{};
+    bool has_key_ = false;
+    bool allow_plaintext_ = false;
+    bool locked_error_ = false;
     std::unordered_map<std::string, int> select_counts_;
     std::unordered_map<std::string, int> reject_counts_;
     std::unordered_map<std::string, int> ctx_bigrams_;

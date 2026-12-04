@@ -356,8 +356,12 @@ int cyime_cloud_init(
     st.ort_path = ort_lib_path ? ort_lib_path : "";
     st.threads = threads;
     const char* db_env = std::getenv("PERSONAL_DB_PATH");
-    std::string db_path = (db_env && *db_env) ? std::string(db_env) : "/var/lib/cyime-cloud/personal_learning.tsv";
-    st.personal.load(db_path);
+    std::string db_path = (db_env && *db_env) ? std::string(db_env) : "/var/lib/cyime-cloud/personal_learning.enc";
+    const char* key_env = std::getenv("PERSONAL_DB_KEY");
+    std::string db_key = (key_env && *key_env) ? std::string(key_env) : "";
+    const char* allow_plain_env = std::getenv("PERSONAL_DB_ALLOW_PLAINTEXT");
+    bool allow_plain = (allow_plain_env && std::string(allow_plain_env) == "1");
+    st.personal.load(db_path, db_key, allow_plain);
     return 0;
 }
 
