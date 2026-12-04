@@ -54,8 +54,15 @@ def handler(event, context):
     elif isinstance(event, str):
         payload = event.encode("utf-8")
     elif isinstance(event, dict):
+        # Support Huawei Cloud FunctionGraph TIMER keepalive trigger
+        if event.get("trigger_type") == "TIMER":
+            ue = event.get("user_event")
+            if isinstance(ue, str) and ue.strip().startswith("{"):
+                payload = ue.encode("utf-8")
+            else:
+                payload = b'{"op":"warmup","mode":"both"}'
         # Support both direct InvokeFunction event JSON and HTTP trigger body
-        if "body" in event and isinstance(event["body"], str):
+        elif "body" in event and isinstance(event["body"], str):
             payload = event["body"].encode("utf-8")
         else:
             payload = json.dumps(event, ensure_ascii=False).encode("utf-8")

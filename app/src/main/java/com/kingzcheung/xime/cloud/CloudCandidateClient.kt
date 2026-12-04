@@ -40,7 +40,7 @@ object CloudCandidateClient {
     private const val TAG = "CloudCandidateClient"
     private const val CONNECT_TIMEOUT_MS = 2500
     private const val READ_TIMEOUT_MS = 4000
-    private const val WARMUP_TIMEOUT_MS = 8000
+    private const val WARMUP_TIMEOUT_MS = 18000
     private const val WARMUP_COOLDOWN_MS = 120_000L
     private const val FAILURE_BACKOFF_MS = 30_000L
 
