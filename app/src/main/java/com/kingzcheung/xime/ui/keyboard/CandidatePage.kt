@@ -31,9 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -549,7 +551,8 @@ private fun CandidatePageItem(
     showComment: Boolean = false,
     textSizeSp: Int = 18,
 ) {
-    val displayComment = if (showComment) entry.comment.replace("~", "") else ""
+    val isCloudBadge = showComment && entry.comment == CLOUD_CANDIDATE_BADGE
+    val displayComment = if (showComment && !isCloudBadge) entry.comment.replace("~", "") else ""
     val annotated = remember(entry.text, displayComment, textColor, textSizeSp) {
         buildAnnotatedString {
             withStyle(
@@ -592,11 +595,28 @@ private fun CandidatePageItem(
             .padding(horizontal = 4.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(
-            text = annotated,
-            style = TextStyle(fontWeight = FontWeight.Normal, lineHeight = 25.sp,
-                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)).withInputTextLocale(),
-        )
+        if (isCloudBadge) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    text = annotated,
+                    style = TextStyle(fontWeight = FontWeight.Normal, lineHeight = 25.sp,
+                        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)).withInputTextLocale(),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Filled.Cloud,
+                    contentDescription = "云端候选",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size((textSizeSp * 13f / 19f).dp),
+                )
+            }
+        } else {
+            BasicText(
+                text = annotated,
+                style = TextStyle(fontWeight = FontWeight.Normal, lineHeight = 25.sp,
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)).withInputTextLocale(),
+            )
+        }
     }
 }
 

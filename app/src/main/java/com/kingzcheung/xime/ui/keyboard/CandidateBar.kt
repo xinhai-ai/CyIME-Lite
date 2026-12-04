@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -1542,19 +1543,28 @@ fun CandidateItem(
         if (correction.isNotEmpty() || comment.isNotEmpty()) {
             // 后面跟着注释时让出角标那一点，免得压到注释。
             Spacer(modifier = Modifier.width(if (learned) learnedCommentGap(fontSize) else 3.dp))
-            val commentColor = if (isSelected) selectedTextColor.copy(alpha = if (opaqueComment) 1f else 0.6f) else textColor.copy(alpha = if (opaqueComment) 1f else 0.5f)
-            Text(
-                text = if (correction.isNotEmpty()) correctionAnnotatedString(correction, commentColor, LocalCorrectionFullScheme.current)
-                    else androidx.compose.ui.text.AnnotatedString(comment),
-                modifier = Modifier.candidateBaseline(fontSize),
-                color = commentColor,
-                fontSize = (fontSize.value * 11f / 19f).sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                fontFamily = commentFontFamily,
-                style = LocalTextStyle.current.copy(shadow = textShadow),
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (correction.isEmpty() && comment == CLOUD_CANDIDATE_BADGE) {
+                Icon(
+                    imageVector = Icons.Filled.Cloud,
+                    contentDescription = "云端候选",
+                    tint = if (isSelected) selectedTextColor else accentColor,
+                    modifier = Modifier.size(cloudBadgeSize(fontSize)),
+                )
+            } else {
+                val commentColor = if (isSelected) selectedTextColor.copy(alpha = if (opaqueComment) 1f else 0.6f) else textColor.copy(alpha = if (opaqueComment) 1f else 0.5f)
+                Text(
+                    text = if (correction.isNotEmpty()) correctionAnnotatedString(correction, commentColor, LocalCorrectionFullScheme.current)
+                        else androidx.compose.ui.text.AnnotatedString(comment),
+                    modifier = Modifier.candidateBaseline(fontSize),
+                    color = commentColor,
+                    fontSize = (fontSize.value * 11f / 19f).sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    fontFamily = commentFontFamily,
+                    style = LocalTextStyle.current.copy(shadow = textShadow),
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1565,6 +1575,10 @@ fun CandidateItem(
  */
 internal fun learnedMarkSize(fontSize: androidx.compose.ui.unit.TextUnit): androidx.compose.ui.unit.TextUnit =
     (fontSize.value * LEARNED_MARK_RATIO).sp
+
+/** 云端候选矢量云朵图标边长：取代浅色 emoji ☁，在浅色/深色主题下都清晰。 */
+internal fun cloudBadgeSize(fontSize: androidx.compose.ui.unit.TextUnit): androidx.compose.ui.unit.Dp =
+    (fontSize.value * 13f / 19f).dp
 
 /** 有角标的候选后面跟注释时，字和注释之间的空：角标宽再留 1dp。画和量候选宽度共用。 */
 internal fun learnedCommentGap(fontSize: androidx.compose.ui.unit.TextUnit): androidx.compose.ui.unit.Dp =
@@ -2493,12 +2507,19 @@ internal fun FixedCandidateStrip(
             }
             val fullWidths = HashMap<Int, Int>()
             fun widthAt(index: Int): Int = fullWidths.getOrPut(index) {
-                val secondaryText = candidateSecondaryText(shownComments.getOrElse(index) { "" },
-                    if (index < candidates.size) correctedCandidates[all[index]].orEmpty() else "", fullCorrectionScheme)
-                val secondary = if (secondaryText.isEmpty()) 0 else textWidths.of(secondaryText,
-                    inheritedTextStyle.merge(TextStyle(fontSize = (fontSize.value * 11f / 19f).sp,
-                        fontWeight = FontWeight.Normal, fontFamily = AppFonts.commentFontFamily))) + with(density) {
-                        (if (index < candidates.size && all[index] in learnedCandidates) learnedCommentGap(fontSize) else 3.dp).roundToPx() }
+                val rawComment = shownComments.getOrElse(index) { "" }
+                val rawCorrection = if (index < candidates.size) correctedCandidates[all[index]].orEmpty() else ""
+                val gapPx = with(density) {
+                    (if (index < candidates.size && all[index] in learnedCandidates) learnedCommentGap(fontSize) else 3.dp).roundToPx()
+                }
+                val secondary = if (rawCorrection.isEmpty() && rawComment == CLOUD_CANDIDATE_BADGE) {
+                    with(density) { cloudBadgeSize(fontSize).roundToPx() } + gapPx
+                } else {
+                    val secondaryText = candidateSecondaryText(rawComment, rawCorrection, fullCorrectionScheme)
+                    if (secondaryText.isEmpty()) 0 else textWidths.of(secondaryText,
+                        inheritedTextStyle.merge(TextStyle(fontSize = (fontSize.value * 11f / 19f).sp,
+                            fontWeight = FontWeight.Normal, fontFamily = AppFonts.commentFontFamily))) + gapPx
+                }
                 bodyWidth(index) + secondary
             }
             // 纠错标记和拼音仍要完整。只有释义可以越过本段右边界。
