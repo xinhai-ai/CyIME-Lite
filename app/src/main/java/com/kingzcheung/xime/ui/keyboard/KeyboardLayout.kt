@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -118,8 +119,9 @@ import androidx.compose.ui.unit.TextUnit
  * - 顶部工具栏到 Row1 顶 228px (57dp)，Row4 底到屏底 95px (23.75dp)
  */
 private const val WETYPE_GUTTER_DP = 1.75f
-private const val WETYPE_TOP_EXTRA_PADDING_DP = 1.75f
-private const val WETYPE_BOTTOM_MARGIN_DP = 20f
+private const val WETYPE_TOP_EXTRA_PADDING_DP = 0f
+private const val WETYPE_TOP_INSET_COMPENSATION_DP = 4.5f
+private const val WETYPE_BOTTOM_MARGIN_DP = 15.5f
 private const val WETYPE_ROW3_SIDE_GAP_WEIGHT = 0.16f
 private const val WETYPE_ROW4_NUM_WEIGHT = 1.982f
 private const val WETYPE_ROW4_PUNCT_WEIGHT = 1.000f
@@ -582,6 +584,9 @@ fun KeyboardLayout(
                         .fillMaxWidth()
                         .fillMaxHeight()
                         .padding(top = effectiveTopExtraPadding, bottom = effectiveBottomMargin)
+                        .then(if (useWeTypeMetrics && !uiState.isFloatingMode) {
+                            Modifier.offset(y = (-WETYPE_TOP_INSET_COMPENSATION_DP).dp)
+                        } else Modifier)
                         .then(if (splitKeyboard) Modifier.testTag("split-keyboard") else Modifier),
             ) {
                 // Hexagon caps reach a sixth of a row beyond their cell; keep that room above the

@@ -2569,7 +2569,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 split = split,
                 physicalMetrics = physicalMetrics,
                 maximumHeightDp = maximumHeight,
-                extraVerticalPaddingDp = if (!floating && !split) 18f else 0f),
+                extraVerticalPaddingDp = if (!floating && !split) 12f else 0f),
         )
         // 分体两半贴住左右边：宽度占满、无水平偏移；保存的非分体宽度不受影响。
         return if (split) protected.copy(width = availableWidthDp, offsetX = 0) else protected

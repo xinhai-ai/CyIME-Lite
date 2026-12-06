@@ -1580,10 +1580,6 @@ fun KeyboardView(
             }
             }
             }
-            // 非悬浮键盘在候选栏上方留 6.5dp，与下方 1.75dp + 首行半缝 4.65dp 保持对称，使候选栏上下视觉留白一致。
-            if (!state.isFloatingMode && (!state.handwritingExpanded || candidatePageExpanded)) {
-                Spacer(Modifier.height(6.5.dp))
-            }
             // 量候选栏的顶边：不占地方的标记，位置就是上面各栏加起来的高度。
             Spacer(Modifier.onPlaced { aboveCandidateBarPx.intValue = it.positionInParent().y.roundToInt() })
             // Opening a tool must not insert a row and shrink the underlying handwriting canvas.
