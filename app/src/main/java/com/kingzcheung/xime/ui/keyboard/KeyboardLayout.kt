@@ -118,7 +118,7 @@ import androidx.compose.ui.unit.TextUnit
  * - 顶部工具栏到 Row1 顶 228px (57dp)，Row4 底到屏底 95px (23.75dp)
  */
 private const val WETYPE_GUTTER_DP = 1.75f
-private const val WETYPE_TOP_EXTRA_PADDING_DP = 8.25f
+private const val WETYPE_TOP_EXTRA_PADDING_DP = 1.75f
 private const val WETYPE_BOTTOM_MARGIN_DP = 20f
 private const val WETYPE_ROW3_SIDE_GAP_WEIGHT = 0.16f
 private const val WETYPE_ROW4_NUM_WEIGHT = 1.982f
