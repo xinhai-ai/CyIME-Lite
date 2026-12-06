@@ -11,44 +11,42 @@ internal object QwertySwipeSymbols {
     val rows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
     val keys = rows.joinToString("")
     private fun preset(vararg values: String) = keys.map(Char::toString).zip(values.toList()).toMap()
-    // 用户 11-10 定：用他手机上存的「new」这一套作中文默认。
+    // 中文默认上角标：第一排 1-0，第二、三排按常用符号排布（- / ： ； （ ） ～ “ ” / @ . # 、 ？ ！ …）。
     val up = preset(
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
-        "｀", "～", "…", "—", "（", "）", "【", "】", "｜",
-        "！", "？", "：", "；", "《", "》", "、")
+        "-", "/", "：", "；", "（", "）", "～", "“", "”",
+        "@", ".", "#", "、", "？", "！", "…")
     val down = preset(
         "!", "@", "#", "$", "%", "^", "&", "*", "(", ")",
         "`", "~", ".", "_", "'", "\"", "[", "]", "|",
         "-", "=", ":", ";", "<", ">", "/")
-    // 英文上角标和中文同一位置，换成对应的半角（没有半角的 … · ¥ 照旧）：中文上滑哪个，英文同一个键就是它的半角。
+    // 英文上角标和中文同一位置，换成对应的半角（“ ” 分别对应 " '，、 对应 \，没有半角的 … 照旧）。
     val englishUp = preset(
         "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
-        "`", "~", "…", "-", "(", ")", "[", "]", "|",
-        "!", "?", ":", ";", "<", ">", "\\")
-    // 英文下角标作补充：中文下角标里不和上角标重复的留在原位，其余换成不常用符号（用户 10-19 定）。
+        "-", "/", ":", ";", "(", ")", "~", "\"", "'",
+        "@", ".", "#", "\\", "?", "!", "…")
+    // 英文下角标作补充：不和上角标重复，补齐其余半角符号和常用数学符号。
     val englishDown = preset(
         "!", "@", "#", "$", "%", "^", "&", "*", "(", ")",
-        "≈", "+", "_", "'", "=", "|", "{", "}", "/",
-        "\"", "`", "×", "÷", "≤", "≥", "°")
+        "`", "+", "_", "=", "[", "]", "|", "{", "}",
+        "<", ">", "×", "÷", "≤", "≥", "°")
     private fun firstRow(vararg values: String) = rows[0].map(Char::toString).zip(values.toList()).toMap()
     val firstRowKeys: Set<String> = rows[0].map(Char::toString).toSet()
     private fun lowerRows(vararg values: String) = (rows[1] + rows[2]).map(Char::toString).zip(values.toList()).toMap()
-    // 开了「数字行」（用户 11-15：开数字行时 Q 到 P 这一排什么都没放）：数字已经在上面一排，第一排下方照旧是 ! @ # …
-    // （位置和不开数字行时一样），上方换成第二、三排没有的引号和 · + \ { } ?。第二、三排不变。
-    private val numberRowUp = firstRow("“", "”", "‘", "’", "·", "+", "\\", "{", "}", "?")
+    // 开了「数字行」：数字已经在上面一排，第一排下方照旧是 ! @ # …，上方换成第二、三排没有的括号、单引号和 · + \ { } ?。第二、三排不变。
+    private val numberRowUp = firstRow("【", "】", "‘", "’", "·", "+", "\\", "{", "}", "?")
     // 英文第二、三排已经有 ? \ + { }，第一排上方放弯引号、圆点、连接号、破折号和货币。
     private val numberRowEnglishUp = firstRow("“", "”", "‘", "’", "•", "–", "—", "€", "£", "¥")
-    // 只显示一边角标时每个键只有一个符号：不开数字行时第一排是数字，第二、三排是 16 个最常用的标点
-    // （中文这 16 个里有全角半角两种写法的默认跟随全角半角，见 followPreset）。
+    // 只显示一边角标时每个键只有一个符号：不开数字行时第一排是数字，第二、三排与中文/英文上角标保持一致
+    // （中文这 16 个里的全角标点默认跟随全角半角，- / . @ # … 保持固定半角/原样，见 followPreset）。
     private val digits = firstRow("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-    private val singleLower = lowerRows("@", "～", "…", "—", "（", "）", "【", "】", "“", "！", "？", "：", "；", "《", "》", "、")
-    private val singleEnglishLower = lowerRows("@", "~", "…", "-", "(", ")", "[", "]", "\"", "!", "?", ":", ";", "<", ">", "/")
-    // 开数字行又只显示一边（用户 11-15 定稿）：数字在数字行上，第一排放日常常用、第二三排没有的符号，固定不跟随全角半角；
-    // 写代码的符号在看不见的那一边，照样能滑出。中文引号成对放在 Q W、E R，L 原来的 “ 换成 -，免得重复。
-    private val singleNumberRowFirst = firstRow("“", "”", "‘", "’", "·", "￥", "#", "%", "&", "*")
-    private val singleNumberRowLower = mapOf("l" to "-")
-    // 英文：撇号最常用放 Q，接着 # $ % & * + = \ _。
-    private val singleNumberRowEnglishFirst = firstRow("'", "#", "$", "%", "&", "*", "+", "=", "\\", "_")
+    private val singleLower = lowerRows("-", "/", "：", "；", "（", "）", "～", "“", "”", "@", ".", "#", "、", "？", "！", "…")
+    private val singleEnglishLower = lowerRows("-", "/", ":", ";", "(", ")", "~", "\"", "'", "@", ".", "#", "\\", "?", "!", "…")
+    // 开数字行又只显示一边：数字在数字行上，第一排放日常常用、第二三排没有的符号，固定不跟随全角半角；
+    // 写代码的符号在看不见的那一边，照样能滑出。
+    private val singleNumberRowFirst = firstRow("‘", "’", "【", "】", "《", "》", "·", "￥", "%", "&")
+    // 英文第一排放第二、三排没有的常用半角符号。
+    private val singleNumberRowEnglishFirst = firstRow("$", "%", "&", "*", "+", "=", "_", "[", "]", "|")
     // 11-01 到 11-15 的数字行预设：升级时把旧的共用修改分到各套布局里，存着的这些格子算预设，不带过去（见 adoptVariants）。
     private val oldNumberRowUp = listOf(firstRow("「", "」", "『", "』", "℃", "←", "→", "√", "★", "?"),
         firstRow("「", "」", "『", "』", "℃", "←", "→", "√", "★", "※"), firstRow("", "", "", "", "", "", "", "", "", "?"))
@@ -61,8 +59,7 @@ internal object QwertySwipeSymbols {
     /** 只显示一边时，显示的那一边放的一套（每键一个符号）。 */
     private fun single(english: Boolean, numberRow: Boolean) =
         (if (!numberRow) digits else if (english) singleNumberRowEnglishFirst else singleNumberRowFirst) +
-            (if (english) singleEnglishLower else singleLower) +
-            (if (numberRow && !english) singleNumberRowLower else emptyMap())
+            (if (english) singleEnglishLower else singleLower)
     /** [variant] 这一套的上方预设。只显示下方的两套里，上方不显示但照样能滑出，沿用上下都显示时的上方。 */
     fun up(english: Boolean, variant: CornerVariant): Map<String, String> =
         if (variant.showsUp && !variant.showsDown) single(english, variant.numberRow)
@@ -85,11 +82,11 @@ internal object QwertySwipeSymbols {
     fun hasWidthPair(text: String) = text in toHalf || text in toFull
     /** [text] 在全角（[full]）或半角时的写法；没有另一种写法的原样返回。 */
     fun width(text: String, full: Boolean): String = (if (full) toFull[text] else toHalf[text]) ?: text
-    /** 这一套默认跟随全角半角的格子：中文只显示一边时，显示的那一边里有两种写法的标点。英文不分全角半角。 */
+    /** 这一套默认跟随全角半角的格子：中文只显示一边时，显示的那一边里预设为全角且有半角写法的标点（如 / . 预设即半角，保持固定）。英文不分全角半角。 */
     fun followPreset(english: Boolean, variant: CornerVariant): Set<String> {
         if (english || variant.showsUp == variant.showsDown) return emptySet()
         val direction = if (variant.showsUp) "up" else "down"
-        return single(false, variant.numberRow).filterKeys { it !in firstRowKeys }.filterValues(::hasWidthPair)
+        return single(false, variant.numberRow).filterKeys { it !in firstRowKeys }.filterValues { it in toHalf }
             .keys.map { "$direction.$it" }.toSet()
     }
     private fun followKey(english: Boolean, variant: CornerVariant) = "qwerty_symbol_follow_${if (english) "en" else "zh"}_${variant.id}"

@@ -61,12 +61,12 @@ class CornerVariantSymbolsTest {
             for (variant in listOf(CornerVariant.UP, CornerVariant.NR_UP))
                 assertEquals(26, QwertySwipeSymbols.up(english, variant).values.toSet().size)
         }
-        // 用户 11-15 定稿：开数字行只显示一边时第一排放常用符号；中文 L 换成 -，免得和 Q 的 “ 重复。
-        assertEquals(listOf("“", "”", "‘", "’", "·", "￥", "#", "%", "&", "*"),
+        // 开数字行只显示一边时第一排放常用符号；第二、三排保持与不开数字行一致。
+        assertEquals(listOf("‘", "’", "【", "】", "《", "》", "·", "￥", "%", "&"),
             firstRow.map { QwertySwipeSymbols.up(false, CornerVariant.NR_UP).getValue(it) })
-        assertEquals("-", QwertySwipeSymbols.up(false, CornerVariant.NR_UP).getValue("l"))
-        assertEquals("“", QwertySwipeSymbols.up(false, CornerVariant.UP).getValue("l"))
-        assertEquals(listOf("'", "#", "$", "%", "&", "*", "+", "=", "\\", "_"),
+        assertEquals("”", QwertySwipeSymbols.up(false, CornerVariant.NR_UP).getValue("l"))
+        assertEquals("”", QwertySwipeSymbols.up(false, CornerVariant.UP).getValue("l"))
+        assertEquals(listOf("$", "%", "&", "*", "+", "=", "_", "[", "]", "|"),
             firstRow.map { QwertySwipeSymbols.up(true, CornerVariant.NR_UP).getValue(it) })
         // 第一排固定，不跟随全角半角；第二三排和不开数字行时一样跟随。
         val nrFollow = QwertySwipeSymbols.followPreset(false, CornerVariant.NR_UP)
@@ -104,8 +104,12 @@ class CornerVariantSymbolsTest {
         }
         val preset = QwertySwipeSymbols.followPreset(false, CornerVariant.UP)
         assertTrue("up.g" in preset)
-        // @ 和 … 只有一种写法，数字也不跟随。
-        assertFalse("up.a" in preset); assertFalse("up.d" in preset); assertFalse("up.q" in preset)
+        // - / @ . # … 保持固定（其中 / 和 . 在中文全角模式下也不能被转成 、 或 。），数字也不跟随。
+        for (fixed in listOf("a", "s", "z", "x", "c", "m", "q")) assertFalse("up.$fixed" in preset)
+        assertEquals("/", QwertySwipeSymbols.apply("s", null, emptyMap(), null,
+            variant = CornerVariant.UP, follows = preset, fullWidth = true)!!.swipeUp!!.value)
+        assertEquals(".", QwertySwipeSymbols.apply("x", null, emptyMap(), null,
+            variant = CornerVariant.UP, follows = preset, fullWidth = true)!!.swipeUp!!.value)
         assertTrue(QwertySwipeSymbols.followPreset(false, CornerVariant.DOWN).all { it.startsWith("down.") })
         val effective = QwertySwipeSymbols.follows(false, CornerVariant.UP, mapOf("up.g" to false, "down.f" to true))
         assertFalse("up.g" in effective)

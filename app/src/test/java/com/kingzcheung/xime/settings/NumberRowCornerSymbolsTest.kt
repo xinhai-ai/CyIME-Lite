@@ -37,7 +37,7 @@ class NumberRowCornerSymbolsTest {
                 }
             }
         }
-        assertEquals(listOf("“", "”", "‘", "’", "·", "+", "\\", "{", "}", "?"), firstRow.map { QwertySwipeSymbols.up(false, true).getValue(it) })
+        assertEquals(listOf("【", "】", "‘", "’", "·", "+", "\\", "{", "}", "?"), firstRow.map { QwertySwipeSymbols.up(false, true).getValue(it) })
         assertEquals("!@#$%^&*()", firstRow.joinToString("") { QwertySwipeSymbols.down(false, true).getValue(it) })
     }
 
