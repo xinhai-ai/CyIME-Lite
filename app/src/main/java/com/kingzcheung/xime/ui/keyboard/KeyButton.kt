@@ -251,7 +251,7 @@ fun KeyButton(
         }, contentAlignment = Alignment.Center) {
             Text(
                 text = punctuationKeyLabel(text),
-                modifier = Modifier.fillMaxWidth().offset(y = if (!swipeText.isNullOrEmpty() && keyHeight >= 40.dp) 2.dp else 0.dp),
+                modifier = Modifier.fillMaxWidth().offset(y = if (!swipeText.isNullOrEmpty() && keyHeight >= 36.dp) 2.dp else 0.dp),
                 color = textColor,
                 fontSize = labelSize.sp,
                 lineHeight = (labelSize * 1.2f).sp,
@@ -271,7 +271,7 @@ fun KeyButton(
                     fontWeight = FontWeight.Normal,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 2.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 1.dp),
                     fontFamily = keyLabelFontFamily
                 )
             }
@@ -892,7 +892,7 @@ fun SwipeableKeyButton(
                         modifier = Modifier.fillMaxWidth().offset(y = if (dpCornerLayout != null) dpCornerLayout.letterOffsetDp.dp
                             else if (dpHint != null) (-(dpFinals?.heightDp ?: 0f) / 2f).dp
                             else if (downLine != null) (-downLine.heightDp / 2f).dp
-                            else if (hintsVisible && !upCornerLabel.isNullOrEmpty() && keyHeight >= 40.dp) 2.dp else 0.dp)
+                            else if (hintsVisible && !upCornerLabel.isNullOrEmpty() && keyHeight >= 36.dp) 2.dp else 0.dp)
                             // 和角标一起显示：字母框固定为 1.2 倍字号高、居中、超出裁掉，备用字体（全角分号等）不会伸进上下层。
                             .then(if (dpCornerLayout != null) Modifier
                                 .height((dpCornerLayout.letterSp * 1.2f * density.fontScale).dp)
@@ -920,7 +920,7 @@ fun SwipeableKeyButton(
                         fontWeight = FontWeight.Normal,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 2.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 1.dp),
                         fontFamily = keyLabelFontFamily
                     )
                 }

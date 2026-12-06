@@ -142,14 +142,19 @@ object AppFonts {
     private fun loadTypeface(fontPath: String): Typeface? {
         if (fontPath.isBlank()) return null
         val fontFile = resolveFontPath(fontPath)
-        if (!fontFile.exists()) {
-            Log.w(TAG, "Font file not found: ${fontFile.absolutePath}")
-            return null
+        if (fontFile.exists()) {
+            return try {
+                Typeface.createFromFile(fontFile)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to load typeface from ${fontFile.absolutePath}", e)
+                null
+            }
         }
+        val assetPath = fontPath.removePrefix("/").removePrefix("assets/")
         return try {
-            Typeface.createFromFile(fontFile)
+            Typeface.createFromAsset(assetManager, assetPath)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load typeface from ${fontFile.absolutePath}", e)
+            Log.w(TAG, "Font file not found in files or assets: $fontPath")
             null
         }
     }

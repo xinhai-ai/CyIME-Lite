@@ -108,6 +108,25 @@ import androidx.compose.ui.unit.TextUnit
 
 
 
+/**
+ * 微信输入法 26 键逐像素测量几何参数（模拟器 1440×2560 @ 640dpi / 360dp 宽实测）：
+ * - 左右外留白 16px (4.0dp) = gutter 1.75dp (7px) + insetX 2.2dp (8.8px)
+ * - 单字母键宽 125px (31.25dp)，相邻键缝 17.6px (4.4dp)
+ * - 行高 177px (44.25dp 含 1dp 阴影)，行间距 33.2px (8.3dp，spacing_y = 9.3dp)
+ * - 第三行 Shift/Del 宽 173px (43.25dp)，与 Z/M 间防误触大间距 40.4px (10.1dp)
+ * - 第四行 [123]=265px, [，/。]=125px, [空格]=518px, [中/英]=142px, [回车]=287px
+ * - 顶部工具栏到 Row1 顶 228px (57dp)，Row4 底到屏底 95px (23.75dp)
+ */
+private const val WETYPE_GUTTER_DP = 1.75f
+private const val WETYPE_TOP_EXTRA_PADDING_DP = 8.25f
+private const val WETYPE_BOTTOM_MARGIN_DP = 20f
+private const val WETYPE_ROW3_SIDE_GAP_WEIGHT = 0.16f
+private const val WETYPE_ROW4_NUM_WEIGHT = 1.982f
+private const val WETYPE_ROW4_PUNCT_WEIGHT = 1.000f
+private const val WETYPE_ROW4_SPACE_WEIGHT = 3.756f
+private const val WETYPE_ROW4_LANG_WEIGHT = 1.120f
+private const val WETYPE_ROW4_ENTER_WEIGHT = 2.142f
+
 @Composable
 fun KeyboardLayout(
     onKeyPress: (String) -> Unit,
@@ -236,16 +255,31 @@ fun KeyboardLayout(
     // 分体两半贴住左右边：不套用居中的键宽上限。
     CompositionLocalProvider(LocalKeyboardExplicitWidth provides (LocalKeyboardExplicitWidth.current || splitKeyboard),
         LocalDoublePinyinKeyHints provides dpKeyHints, LocalKeyboardInputPreferences provides keyLabelPrefs) {
+    val useWeTypeMetrics = !splitKeyboard && !honeycomb && !zhuyin
+    val effectiveGutterDp = if (useWeTypeMetrics) WETYPE_GUTTER_DP else 8f
+    val effectiveBottomMargin = if (useWeTypeMetrics && !uiState.isFloatingMode) WETYPE_BOTTOM_MARGIN_DP.dp else KeyboardGridBottomMargin
+    val effectiveTopExtraPadding = if (useWeTypeMetrics && !uiState.isFloatingMode) WETYPE_TOP_EXTRA_PADDING_DP.dp else 0.dp
+    val qwertyPolicy = if (useWeTypeMetrics) {
+        KeyVisualPolicy.Qwerty.copy(
+            minGutter = WETYPE_GUTTER_DP,
+            referenceCellWidth = (KeyVisualPolicy.PhoneReferenceWidth - 2f * WETYPE_GUTTER_DP) / 10f,
+        )
+    } else {
+        KeyVisualPolicy.Qwerty
+    }
     KeyboardKeySpacingScope(Modifier.fillMaxSize(),
         columns = letterKeyboardColumns(keyRows, fourteenKey),
         // 数字行和字母行共用键盘高度：多一排就按多出的份数算每排高度，键高与纵缝跟着变。
         rows = 4f + numberRowWeight,
+        horizontalInset = effectiveGutterDp.dp,
+        verticalInset = effectiveTopExtraPadding + effectiveBottomMargin,
         widthFraction = if (splitKeyboard) SplitKeyboardGeometry.keyWidthFraction(
             maxWidth.value, splitGapFraction, splitGutterDp) else 1f,
-        policy = KeyVisualPolicy.Qwerty,
+        policy = qwertyPolicy,
         allowShrink = uiState.isFloatingMode,
         applyGutter = true,
         growthSpacing = KeysConfigHelper.getKeyboardKeyConfig().spacingFor("qwerty"),
+        gridBottomMargin = effectiveBottomMargin,
         // 分体两半贴边、中缝按 8dp 外边距算（SplitKeyboardGeometry.gutterDp），加宽按键不改分体。
         widenKeys = LocalKeyboardInputPreferences.current.wideKeys && !splitKeyboard,
     ) { bodyModifier ->
@@ -547,7 +581,7 @@ fun KeyboardLayout(
                     modifier = Modifier
                         .fillMaxWidth()
                         .fillMaxHeight()
-                        .padding(bottom = KeyboardGridBottomMargin)
+                        .padding(top = effectiveTopExtraPadding, bottom = effectiveBottomMargin)
                         .then(if (splitKeyboard) Modifier.testTag("split-keyboard") else Modifier),
             ) {
                 // Hexagon caps reach a sixth of a row beyond their cell; keep that room above the
@@ -782,6 +816,10 @@ fun KeyboardLayout(
                             )
                         }
                     } else {
+                        val row3WeTypeSideGap = if (useWeTypeMetrics && !fourteenKey && letterLayout == null &&
+                            shiftKeyShown && letterSideKeyWeight > WETYPE_ROW3_SIDE_GAP_WEIGHT &&
+                            letterDeleteKeyWeight > WETYPE_ROW3_SIDE_GAP_WEIGHT
+                        ) WETYPE_ROW3_SIDE_GAP_WEIGHT else 0f
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -789,7 +827,7 @@ fun KeyboardLayout(
                                 .fillMaxHeight(),
                         ) {
                             if (shiftKeyShown) CompositionLocalProvider(LocalHoneycombEdge provides if (honeycomb) HoneycombEdge.START else null) {
-                            val shiftSlot = Modifier.weight(letterSideKeyWeight)
+                            val shiftSlot = Modifier.weight(letterSideKeyWeight - row3WeTypeSideGap)
                             SemicolonShiftKey(
                                 ingActive = ingOnShift,
                                 auxActive = auxOnShift,
@@ -825,6 +863,9 @@ fun KeyboardLayout(
                                 tapLabel = CHOONPU_KEY.takeIf { choonpuOnShift },
                             )
                             }
+                            }
+                            if (row3WeTypeSideGap > 0f) {
+                                Spacer(Modifier.weight(row3WeTypeSideGap))
                             }
 
                                 val bottomKeys = renderRows.getOrElse(2) { listOf("z", "x", "c", "v", "b", "n", "m") }
@@ -963,8 +1004,11 @@ fun KeyboardLayout(
                             }
                             }
 
+                            if (row3WeTypeSideGap > 0f) {
+                                Spacer(Modifier.weight(row3WeTypeSideGap))
+                            }
                             CompositionLocalProvider(LocalHoneycombEdge provides if (honeycomb) HoneycombEdge.END else null) {
-                            deleteKey(Modifier.weight(letterDeleteKeyWeight - fourteenMExtra))
+                            deleteKey(Modifier.weight(letterDeleteKeyWeight - fourteenMExtra - row3WeTypeSideGap))
                             }
                         }
                     }
@@ -1063,18 +1107,18 @@ fun KeyboardLayout(
                             shadowShapeRadius = shadowShapeRadius,
                         )
                         }
-                    // 第四行（微信输入法 5 键比例：[123] [中/英] [空格] [。] [回车]）
-                    val wtNumWeight = 1.85f
-                    val wtLangWeight = 1.15f
-                    val wtSpaceWeight = 3.80f
-                    val wtPunctWeight = 1.05f
-                    val wtEnterWeight = 2.15f
+                    // 第四行（5 键精确比例：[123] [中/英] [空格] [，/。] [回车]）
+                    val wtNumWeight = WETYPE_ROW4_NUM_WEIGHT
+                    val wtLangWeight = WETYPE_ROW4_LANG_WEIGHT
+                    val wtSpaceWeight = WETYPE_ROW4_SPACE_WEIGHT
+                    val wtPunctWeight = WETYPE_ROW4_PUNCT_WEIGHT
+                    val wtEnterWeight = WETYPE_ROW4_ENTER_WEIGHT
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        // 1. 最左：123 数字键盘（灰底）
+                        // 1. 最左：123 数字键盘（灰底，265px）
                         KeyboardModeKey(
                             slot = 2,
                             onKeyPress = onKeyPress,
@@ -1091,7 +1135,7 @@ fun KeyboardLayout(
                             },
                         )
 
-                        // 2. 中/英切换（白底黑字，与微信输入法同风格）
+                        // 2. 中/英切换（白底黑字，142px）
                         LanguageKeyButton(
                             layoutMode = KeysConfigHelper.getButtonLayout(isAsciiMode),
                             text = if (isAsciiMode) "英/中" else "中/英",
@@ -1108,7 +1152,7 @@ fun KeyboardLayout(
                             shadowShapeRadius = shadowShapeRadius,
                         )
 
-                        // 3. 空格（宽大居中，白底）
+                        // 3. 空格（宽大居中，白底，518px）
                         SpaceKey(
                             schemaName = schemaName,
                             isAsciiMode = isAsciiMode,
@@ -1127,27 +1171,28 @@ fun KeyboardLayout(
                             onVoiceModeChange = onVoiceModeChange,
                         )
 
-                        // 4. 句号（点击句号，上滑逗号，白底）
-                        val periodKey = leftPunctuation ?: SpacePunctuationKey(
-                            primary = if (punctuationFull && !isAsciiMode) "。" else ".",
-                            alternate = if (punctuationFull && !isAsciiMode) "，" else ",",
+                        // 4. 逗号/句号（白底，125px；优先点按输入逗号，上滑输入句号）
+                        val commaPeriodKey = SpacePunctuationKey(
+                            primary = if (punctuationFull && !isAsciiMode) "，" else ",",
+                            alternate = if (punctuationFull && !isAsciiMode) "。" else ".",
                         )
                         CompositionLocalProvider(LocalKeyboardPunctuation provides null) {
                             SwipeableKeyButton(
                                 layoutMode = KeysConfigHelper.getButtonLayout(isAsciiMode),
                                 followSymbolSwipeDirection = false,
                                 keepSymbolSwipeOnLongPress = keyLabelPrefs.bottomPunctuationSwipeUp,
-                                text = periodKey.primary,
-                                onClick = { commitPunctuation(periodKey.primary) },
+                                text = commaPeriodKey.primary,
+                                onClick = { commitPunctuation(commaPeriodKey.primary) },
                                 backgroundColor = keyBackgroundColor,
                                 textColor = keyTextColor,
                                 modifier = Modifier.weight(wtPunctWeight).testTag("qwerty-punctuation-key"),
-                                swipeText = periodKey.alternate.ifEmpty { null },
-                                symbolInputText = periodKey.alternate.ifEmpty { null },
-                                onSwipe = if (periodKey.alternate.isEmpty()) null else { _ -> commitPunctuation(periodKey.alternate) },
+                                swipeText = commaPeriodKey.alternate.ifEmpty { null },
+                                swipeUpKeyLabel = commaPeriodKey.alternate.ifEmpty { null },
+                                symbolInputText = commaPeriodKey.alternate.ifEmpty { null },
+                                onSwipe = if (commaPeriodKey.alternate.isEmpty()) null else { _ -> commitPunctuation(commaPeriodKey.alternate) },
                                 onSwipeStateChange = { state, bounds -> processSwipeState(state, bounds) },
-                                onPress = { onKeyPressDown?.invoke(periodKey.primary) },
-                                onRelease = { onKeyRelease?.invoke(periodKey.primary) },
+                                onPress = { onKeyPressDown?.invoke(commaPeriodKey.primary) },
+                                onRelease = { onKeyRelease?.invoke(commaPeriodKey.primary) },
                                 shadowEnabled = shadowEnabled,
                                 shadowElevation = shadowElevation,
                                 shadowShapeRadius = shadowShapeRadius,

@@ -126,7 +126,7 @@ keyboard:
   # 例如：t9: { spacing_x: 8, spacing_y: 8 }
   key:
     corner_radius: 6
-    qwerty: { spacing_x: 5.5, spacing_y: 10 }
+    qwerty: { spacing_x: 4.4, spacing_y: 9.3 }
 
   # ── 按键阴影（可选，不设置则使用默认值）──
   # enabled:            是否启用阴影
@@ -141,8 +141,8 @@ keyboard:
   #   - 相对路径（包含 /）：相对于 rime/ 目录，如 fonts/myfont.ttf
   #   - 仅文件名：相对于 rime/ 目录查找，如 myfont.ttf
   fonts:
-    key_font: ""
-    key_label_font: ""
+    key_font: "fonts/Inter-Regular.ttf"
+    key_label_font: "fonts/Inter-Regular.ttf"
     candidate_font: ""
     comment_font: ""
 
