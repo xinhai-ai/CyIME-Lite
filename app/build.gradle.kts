@@ -181,7 +181,7 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
 
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
     implementation(libs.kotlinx.coroutines.core)
 
     // Jetpack Compose
